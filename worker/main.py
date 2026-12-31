@@ -532,6 +532,8 @@ def refresh_posts_by_id(post_ids, dry_run=False):
     seen = set()
 
     for post_id in post_ids:
+        if stop_event.is_set():
+            break
         if post_id in seen:
             continue
         seen.add(post_id)
@@ -577,7 +579,7 @@ def parse_args(argv=None):
         "targets",
         nargs="+",
         metavar="TARGET",
-        help="'all' (all AI_TAG_NAME posts) or one or more post IDs (e.g. 266 267).",
+        help="'all' (all AI_TAG_NAME posts), post IDs, or inclusive ranges (e.g. 266, 1-10, 10-1).",
     )
     refresh_parser.add_argument(
         "--dry-run",
@@ -588,6 +590,37 @@ def parse_args(argv=None):
     return parser.parse_args(argv)
 
 
+def _parse_post_id_targets(targets):
+    """Expand post IDs and inclusive ranges (e.g. '1-10', '10-1') into an ordered list of IDs."""
+    post_ids = []
+    seen = set()
+
+    for raw in targets:
+        token = raw.strip()
+        range_match = re.fullmatch(r"(\d+)-(\d+)", token)
+        if range_match:
+            start = int(range_match.group(1))
+            end = int(range_match.group(2))
+            if start <= 0 or end <= 0:
+                raise ValueError(raw)
+            step = 1 if start <= end else -1
+            expanded = range(start, end + step, step)
+        elif re.fullmatch(r"\d+", token):
+            post_id = int(token)
+            if post_id <= 0:
+                raise ValueError(raw)
+            expanded = (post_id,)
+        else:
+            raise ValueError(raw)
+
+        for post_id in expanded:
+            if post_id not in seen:
+                seen.add(post_id)
+                post_ids.append(post_id)
+
+    return post_ids
+
+
 def _run_refresh_command(targets, dry_run=False):
     lowered = [t.strip().lower() for t in targets]
     if len(lowered) == 1 and lowered[0] == "all":
@@ -596,26 +629,21 @@ def _run_refresh_command(targets, dry_run=False):
 
     if "all" in lowered:
         print(
-            "Error: Use either 'refresh all' or specific post IDs, not both.",
+            "Error: Use either 'refresh all' or specific post IDs/ranges, not both.",
             file=sys.stderr,
             flush=True,
         )
         sys.exit(2)
 
-    post_ids = []
-    for raw in targets:
-        try:
-            post_id = int(raw)
-            if post_id <= 0:
-                raise ValueError
-        except ValueError:
-            print(
-                f"Error: Invalid post ID '{raw}'. Pass 'all' or positive integer post IDs.",
-                file=sys.stderr,
-                flush=True,
-            )
-            sys.exit(2)
-        post_ids.append(post_id)
+    try:
+        post_ids = _parse_post_id_targets(targets)
+    except ValueError as exc:
+        print(
+            f"Error: Invalid target '{exc}'. Pass 'all', positive post IDs, or ranges (e.g. 266, 1-10, 10-1).",
+            file=sys.stderr,
+            flush=True,
+        )
+        sys.exit(2)
 
     refresh_posts_by_id(post_ids, dry_run=dry_run)
 

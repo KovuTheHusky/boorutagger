@@ -79,9 +79,11 @@ All settings live in `.env` (see `.env.example`):
 You can trigger an immediate refresh directly inside the running `worker` container — either for specific post IDs or for every post previously tagged with `AI_TAG_NAME` (`ai_tagged`):
 
 ```bash
-# Refresh a single post (or multiple posts) right now
+# Refresh a single post, multiple posts, or inclusive ranges (ascending or descending) right now
 docker exec boorutagger-worker refresh 266
 docker exec boorutagger-worker refresh 266 267 268
+docker exec boorutagger-worker refresh 1-10
+docker exec boorutagger-worker refresh 10-1
 
 # Refresh all previously ai_tagged posts right now (paginated)
 docker exec boorutagger-worker refresh all
