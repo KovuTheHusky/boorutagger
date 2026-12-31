@@ -60,7 +60,7 @@ All settings live in `.env` (see `.env.example`):
 | `E621_USER_AGENT` | No | `boorutagger/1.0 (by <E621_USER> on e621)` | Custom `User-Agent` header required by e621 |
 | `E621_MD5_LOOKUP` | No | `true` | Look up posts without an e621 source by exact MD5 hash on e621 before AI tagging |
 | `E621_IQDB_ENABLED` | No | `false` | Opt-in visual similarity search via e621 IQDB before AI tagging |
-| `E621_IQDB_MIN_SCORE` | No | `90.0` | Minimum e621 IQDB similarity score (`0`–`100`) required to accept a match |
+| `E621_IQDB_MIN_SCORE` | No | `99.0` | Minimum e621 IQDB similarity score (`0`–`100`) required to accept a match (kept high because alt versions can score ~98+) |
 | `LOCAL_AI_URL` | No | `http://ai-tagger:5000/tag` | AI tagger endpoint. Leave empty to disable AI tagging |
 | `AI_THRESHOLD` | No | `auto` | Confidence threshold: `auto` (`z3d`=`0.50`, `jtp-pilot2`=`0.25`, `jtp-3`=per-tag calibrated F1 thresholds + tag implications) or a fixed float (e.g. `0.50`) |
 | `AI_TAG_NAME` | No | `ai_tagged` | Tracker tag added in the `meta` category to AI-tagged posts |

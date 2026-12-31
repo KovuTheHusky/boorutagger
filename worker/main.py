@@ -33,7 +33,7 @@ def _env_bool(name, default=False):
 
 E621_MD5_LOOKUP = _env_bool("E621_MD5_LOOKUP", default=True)
 E621_IQDB_ENABLED = _env_bool("E621_IQDB_ENABLED", default=False)
-E621_IQDB_MIN_SCORE = float(os.getenv("E621_IQDB_MIN_SCORE", "90.0"))
+E621_IQDB_MIN_SCORE = float(os.getenv("E621_IQDB_MIN_SCORE", "99.0"))
 E621_IQDB_MAX_BYTES = 10 * 1024 * 1024  # Use thumbnail if original exceeds 10 MB
 
 SZURU_URL = os.getenv("SZURU_URL", "").strip().rstrip("/")
