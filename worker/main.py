@@ -281,6 +281,15 @@ def _e621_headers():
     return headers
 
 
+def _is_e621_post_deleted(data):
+    if not isinstance(data, dict):
+        return False
+    flags = data.get("flags")
+    if isinstance(flags, dict) and flags.get("deleted"):
+        return True
+    return bool(data.get("is_deleted"))
+
+
 def _extract_e621_post_data(data, headers):
     """Extract (categorized_tags, sources) from an e621 post object (v1 dict or v2 list tags)."""
     if not isinstance(data, dict) or "tags" not in data:
@@ -332,6 +341,10 @@ def get_e621_data(post_id):
         )
         return {}, []
 
+    if _is_e621_post_deleted(data):
+        log_verbose(f"Skipping deleted e621 post {post_id}.")
+        return {}, []
+
     return _extract_e621_post_data(data, headers)
 
 
@@ -363,7 +376,14 @@ def find_e621_by_md5(md5_hash):
     if not isinstance(posts, list) or not posts:
         return None, {}, []
 
-    matched = posts[0]
+    active_posts = [p for p in posts if not _is_e621_post_deleted(p)]
+    if not active_posts:
+        log_verbose(
+            f"Skipping deleted e621 post {posts[0].get('id')} (MD5 match)."
+        )
+        return None, {}, []
+
+    matched = active_posts[0]
     e621_id = matched.get("id")
     log_verbose(f"Matched e621 post {e621_id} via MD5!")
     tags_dict, sources = _extract_e621_post_data(matched, headers)
@@ -405,9 +425,12 @@ def find_e621_by_iqdb(image_bytes):
     scored = [
         m
         for m in matches
-        if isinstance(m, dict) and m.get("post_id") is not None
+        if isinstance(m, dict)
+        and m.get("post_id") is not None
+        and not _is_e621_post_deleted(m.get("post"))
     ]
     if not scored:
+        log_verbose("Skipping deleted e621 IQDB match(es).")
         return None, 0.0, {}, []
 
     best = max(scored, key=lambda m: float(m.get("score", 0.0)))
@@ -429,6 +452,9 @@ def find_e621_by_iqdb(image_bytes):
         tags_dict, sources = _extract_e621_post_data(embedded_post, headers)
     else:
         tags_dict, sources = get_e621_data(e621_id)
+
+    if not tags_dict:
+        return None, best_score, {}, []
 
     sources = [f"https://e621.net/posts/{e621_id}"] + sources
     return e621_id, best_score, tags_dict, sources
