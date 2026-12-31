@@ -70,8 +70,26 @@ All settings live in `.env` (see `.env.example`):
 | `HF_TOKEN` | No | — | Optional Hugging Face token for faster downloads and higher rate limits |
 | `SEARCH_QUERIES` | No | `tag-count:0;ai_tagged source:*e621.net*` | Semicolon-separated list of booru search queries to process |
 | `POLL_INTERVAL` | No | `0` (`300` in `.env.example`) | Seconds between sync runs. Set to `0` to run once and exit |
+| `REFRESH_AI_TAGS` | No | `false` | If `true`, re-tags all `AI_TAG_NAME` posts once on startup before resuming normal polling |
 | `REQUEST_TIMEOUT` | No | `30` | HTTP timeout (seconds) for booru and e621 requests |
 | `AI_TIMEOUT` | No | `120` | HTTP timeout (seconds) for AI inference requests |
+
+## Re-tagging Previously AI-Tagged Posts
+
+When switching AI models (e.g. from `z3d` to `jtp-3`) or changing `AI_THRESHOLD`, you can strip previous AI tags and regenerate them across every post tagged with `AI_TAG_NAME` (`ai_tagged`):
+
+```bash
+# 1. Update MODEL_PRESET (and AI_THRESHOLD if desired) in .env, then recreate ai-tagger
+docker compose up -d --build ai-tagger
+
+# 2. (Optional) Preview which posts and tags would be updated without modifying the booru
+docker compose run --rm worker python main.py --refresh-ai --dry-run
+
+# 3. Run the one-shot refresh across all ai_tagged posts (paginated)
+docker compose run --rm worker python main.py --refresh-ai
+```
+
+Each matching post's tags are replaced with the new model's predictions plus `ai_tagged` (or synced directly from e621 if an e621 source is now present).
 
 ## Running Locally (Without Docker)
 

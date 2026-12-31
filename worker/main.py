@@ -1,3 +1,4 @@
+import argparse
 import base64
 import os
 import re
@@ -40,6 +41,12 @@ SEARCH_QUERIES = [
 POLL_INTERVAL = int(os.getenv("POLL_INTERVAL", "0"))
 REQUEST_TIMEOUT = int(os.getenv("REQUEST_TIMEOUT", "30"))
 AI_TIMEOUT = int(os.getenv("AI_TIMEOUT", "120"))
+REFRESH_AI_TAGS = os.getenv("REFRESH_AI_TAGS", "").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+)
+PAGE_SIZE = 100
 # ---------------------
 
 stop_event = threading.Event()
@@ -83,34 +90,50 @@ def get_auth_headers(json_content=True):
     return headers
 
 
-def find_posts_to_sync():
+def find_posts_to_sync(queries=None):
     headers = get_auth_headers()
     all_posts = []
     seen_ids = set()
 
-    for query in SEARCH_QUERIES:
+    for query in queries if queries is not None else SEARCH_QUERIES:
         safe_query = urllib.parse.quote(query)
-        try:
-            res = requests.get(
-                f"{SZURU_URL}/api/posts?query={safe_query}",
-                headers=headers,
-                timeout=REQUEST_TIMEOUT,
-            )
-        except requests.RequestException as exc:
-            print(f"Error fetching posts for query '{query}': {exc}", flush=True)
-            continue
+        offset = 0
 
-        if res.status_code != 200:
-            print(
-                f"Error fetching posts for query '{query}': {res.status_code}",
-                flush=True,
-            )
-            continue
+        while not stop_event.is_set():
+            try:
+                res = requests.get(
+                    f"{SZURU_URL}/api/posts?query={safe_query}&offset={offset}&limit={PAGE_SIZE}",
+                    headers=headers,
+                    timeout=REQUEST_TIMEOUT,
+                )
+            except requests.RequestException as exc:
+                print(
+                    f"Error fetching posts for query '{query}': {exc}",
+                    flush=True,
+                )
+                break
 
-        for post in res.json().get("results", []):
-            if post["id"] not in seen_ids:
-                all_posts.append(post)
-                seen_ids.add(post["id"])
+            if res.status_code != 200:
+                print(
+                    f"Error fetching posts for query '{query}': {res.status_code}",
+                    flush=True,
+                )
+                break
+
+            body = res.json()
+            results = body.get("results", [])
+            if not results:
+                break
+
+            for post in results:
+                if post["id"] not in seen_ids:
+                    all_posts.append(post)
+                    seen_ids.add(post["id"])
+
+            offset += len(results)
+            total = body.get("total")
+            if (total is not None and offset >= total) or len(results) < PAGE_SIZE:
+                break
 
     return all_posts
 
@@ -307,20 +330,27 @@ def update_szuru_post(szuru_post, categorized_tags, additional_sources, update_c
         )
 
 
-def sync_once():
-    posts = find_posts_to_sync()
+def sync_once(queries=None, dry_run=False, label="Sync"):
+    posts = find_posts_to_sync(queries=queries)
     if not posts:
+        if queries is not None:
+            print(
+                f"--- {label}: No matching posts found ---",
+                flush=True,
+            )
         return
 
     print(
-        f"--- Sync triggered: Found {len(posts)} post(s) needing tags ---",
+        f"--- {label} triggered: Found {len(posts)} post(s) to process ---",
         flush=True,
     )
 
-    for post in posts:
+    total = len(posts)
+    for idx, post in enumerate(posts, start=1):
         if stop_event.is_set():
             break
 
+        print(f"[{idx}/{total}] Processing post {post['id']}...", flush=True)
         source = post.get("source") or ""
         match = re.search(r"e621\.net/posts/(\d+)", source)
 
@@ -329,18 +359,56 @@ def sync_once():
             e621_id = match.group(1)
             tags_dict, additional_sources = get_e621_data(e621_id)
             if tags_dict:
-                update_szuru_post(
-                    post, tags_dict, additional_sources, update_category=True
-                )
+                if dry_run:
+                    print(
+                        f"[DRY RUN] Would sync {len(tags_dict)} e621 tag(s) to post {post['id']}.",
+                        flush=True,
+                    )
+                else:
+                    update_szuru_post(
+                        post, tags_dict, additional_sources, update_category=True
+                    )
             # Respect e621 API rate limit (max 2 req/sec; 1s is safe)
             time.sleep(1)
         else:
             # Route 2: Local AI Tagger
             tags_dict = get_ai_tags(post)
             if tags_dict:
-                # Pass update_category=False so the AI doesn't overwrite
-                # curated e621 categories with "default"
-                update_szuru_post(post, tags_dict, [], update_category=False)
+                if dry_run:
+                    print(
+                        f"[DRY RUN] Would replace tags on post {post['id']} with {len(tags_dict)} AI tag(s).",
+                        flush=True,
+                    )
+                else:
+                    # Pass update_category=False so the AI doesn't overwrite
+                    # curated e621 categories with "default"
+                    update_szuru_post(
+                        post, tags_dict, [], update_category=False
+                    )
+
+
+def refresh_ai_tagged_posts(dry_run=False):
+    if not AI_TAG_NAME:
+        print(
+            "Error: Cannot refresh AI-tagged posts because AI_TAG_NAME is empty.",
+            file=sys.stderr,
+            flush=True,
+        )
+        sys.exit(1)
+
+    if not LOCAL_AI_URL:
+        print(
+            "Error: Cannot refresh AI-tagged posts because LOCAL_AI_URL is not configured.",
+            file=sys.stderr,
+            flush=True,
+        )
+        sys.exit(1)
+
+    sync_once(
+        queries=[AI_TAG_NAME],
+        dry_run=dry_run,
+        label=f"AI tag refresh (query='{AI_TAG_NAME}')",
+    )
 
 
 def _handle_shutdown(signum, _frame):
@@ -348,13 +416,40 @@ def _handle_shutdown(signum, _frame):
     stop_event.set()
 
 
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="boorutagger worker for Oxibooru/Szurubooru"
+    )
+    parser.add_argument(
+        "--refresh-ai",
+        action="store_true",
+        help="Re-tag all posts matching AI_TAG_NAME (replacing previous AI tags) and exit.",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview tagging changes without updating posts on the booru.",
+    )
+    return parser.parse_args()
+
+
 def main():
+    args = parse_args()
     validate_config()
     signal.signal(signal.SIGINT, _handle_shutdown)
     signal.signal(signal.SIGTERM, _handle_shutdown)
 
+    if args.refresh_ai:
+        refresh_ai_tagged_posts(dry_run=args.dry_run)
+        return
+
+    if REFRESH_AI_TAGS:
+        refresh_ai_tagged_posts(dry_run=args.dry_run)
+        if stop_event.is_set() or POLL_INTERVAL <= 0:
+            return
+
     if POLL_INTERVAL <= 0:
-        sync_once()
+        sync_once(dry_run=args.dry_run)
         return
 
     print(
@@ -362,7 +457,7 @@ def main():
         flush=True,
     )
     while not stop_event.is_set():
-        sync_once()
+        sync_once(dry_run=args.dry_run)
         stop_event.wait(POLL_INTERVAL)
 
 
