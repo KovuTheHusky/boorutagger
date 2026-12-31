@@ -1,0 +1,120 @@
+# boorutagger
+
+Automated tagging stack for **Oxibooru** and **Szurubooru** boards, combining direct **e621** metadata syncing with a self-hosted **ConvNeXt V2 ONNX** AI tagger.
+
+## Architecture
+
+This repository includes two services orchestrated via Docker Compose:
+
+1. **`worker`** (`worker/`) — Polls your Oxibooru/Szurubooru board for posts matching your search queries (by default, untagged posts and previously AI-tagged posts that now have an e621 source):
+   - **e621 Sync**: If a post's source contains an `e621.net/posts/<id>` URL, fetches categorized tags (`artist`, `copyright`, `character`, `species`, `meta`, `lore`, `invalid`, `general`) and source URLs directly from e621 and updates tag categories on your booru.
+   - **Local AI Fallback**: If no e621 source is present, downloads the image and sends it to the `ai-tagger` service, preserves existing tag categories, and adds an `ai_tagged` meta tag so the post upgrades automatically if an e621 source is added later.
+2. **`ai-tagger`** (`ai-tagger/`) — FastAPI + ONNX Runtime HTTP service running [`toynya/Z3D-E621-Convnext`](https://huggingface.co/toynya/Z3D-E621-Convnext) on CPU, caching model weights in a Docker-managed `model-cache` volume.
+
+## Prerequisites
+
+- Docker & Docker Compose (recommended), **or** Python 3.11–3.14 (`onnxruntime` does not yet ship Python 3.15 wheels)
+- An [Oxibooru](https://github.com/liamw1/oxibooru) or [Szurubooru](https://github.com/rr-/szurubooru) instance with an API login token
+- An [e621](https://e621.net) username and API key (recommended for authenticated API access)
+
+## Quick Start (Docker Compose)
+
+1. Copy the sample environment file and add your credentials:
+
+   ```bash
+   cp .env.example .env
+   ```
+
+2. Build and start the stack:
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+   On the first start, `ai-tagger` will download the ONNX model and tag list from Hugging Face into the `model-cache` Docker volume (this can take a minute). The `worker` container waits for `ai-tagger`'s `/health` check to pass before starting.
+
+3. Follow the logs:
+
+   ```bash
+   docker compose logs -f
+   ```
+
+> **Running only one service?**
+> - AI tagger API only: `docker compose up -d --build ai-tagger`
+> - Worker only (using an external tagger or e621-only): set `LOCAL_AI_URL` in `.env` and run `docker compose up -d --build --no-deps worker`
+
+## Configuration
+
+All settings live in `.env` (see `.env.example`):
+
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `SZURU_URL` | Yes | — | Base URL of your Oxibooru/Szurubooru instance (e.g. `https://booru.example.com`) |
+| `SZURU_USER` | Yes | — | Your booru username |
+| `SZURU_TOKEN` | Yes | — | Your booru API login token |
+| `SZURU_COOKIE` | No | `age_verified=true` | Optional `Cookie` header sent with booru requests |
+| `E621_USER` | No | — | Your e621 username (used for Basic Auth and `User-Agent`) |
+| `E621_API_KEY` | No | — | Your e621 API key |
+| `E621_USER_AGENT` | No | `boorutagger/1.0 (by <E621_USER> on e621)` | Custom `User-Agent` header required by e621 |
+| `LOCAL_AI_URL` | No | `http://ai-tagger:5000/tag` | AI tagger endpoint. Leave empty to disable AI tagging |
+| `AI_THRESHOLD` | No | `0.50` | Minimum confidence threshold sent to the AI tagger |
+| `AI_TAG_NAME` | No | `ai_tagged` | Tracker tag added in the `meta` category to AI-tagged posts |
+| `AI_TAGGER_PORT` | No | `5000` | Host port mapped to the `ai-tagger` container |
+| `MODEL_REPO` | No | `toynya/Z3D-E621-Convnext` | Hugging Face repo for the ONNX model and tag CSV |
+| `MODEL_FILE` | No | `model.onnx` | Model filename inside `MODEL_REPO` |
+| `TAGS_FILE` | No | `tags-selected.csv` | Tag CSV filename inside `MODEL_REPO` |
+| `IMAGE_SIZE` | No | `448` | Input square dimension expected by the ONNX model |
+| `SEARCH_QUERIES` | No | `tag-count:0;ai_tagged source:*e621.net*` | Semicolon-separated list of booru search queries to process |
+| `POLL_INTERVAL` | No | `0` (`300` in `.env.example`) | Seconds between sync runs. Set to `0` to run once and exit |
+| `REQUEST_TIMEOUT` | No | `30` | HTTP timeout (seconds) for booru and e621 requests |
+| `AI_TIMEOUT` | No | `120` | HTTP timeout (seconds) for AI inference requests |
+
+## Running Locally (Without Docker)
+
+Each service can also be run directly in Python:
+
+**1. Start the AI Tagger:**
+```bash
+cd ai-tagger
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+uvicorn main:app --host 0.0.0.0 --port 5000
+```
+
+**2. Run the Worker:**
+```bash
+cp .env.example .env
+# Edit .env and set LOCAL_AI_URL=http://localhost:5000/tag
+# (Set POLL_INTERVAL=0 for a single run, e.g. from cron)
+cd worker
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+python main.py
+```
+
+## AI Tagger API
+
+### `GET /health`
+Returns `200 OK` once the ONNX model is loaded (`503 Service Unavailable` while downloading/loading):
+```json
+{
+  "status": "ok",
+  "model": "toynya/Z3D-E621-Convnext",
+  "tags_loaded": 9515
+}
+```
+
+### `POST /tag`
+Accepts `multipart/form-data` with:
+- `file`: image file bytes
+- `threshold` *(optional, float)*: minimum confidence score (default `0.40`)
+
+Returns `200 OK` with tags sorted by confidence descending:
+```json
+{
+  "tags": {
+    "canine": 0.96,
+    "solo": 0.89
+  }
+}
+```
