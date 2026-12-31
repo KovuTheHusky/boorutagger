@@ -9,7 +9,7 @@ This repository includes two services orchestrated via Docker Compose:
 1. **`worker`** (`worker/`) — Polls your Oxibooru/Szurubooru board for posts matching your search queries (by default, untagged posts and previously AI-tagged posts that now have an e621 source):
    - **e621 Sync**: If a post's source contains an `e621.net/posts/<id>` URL, fetches categorized tags (`artist`, `copyright`, `character`, `species`, `meta`, `lore`, `invalid`, `general`) and source URLs directly from e621 and updates tag categories on your booru.
    - **Local AI Fallback**: If no e621 source is present, downloads the image and sends it to the `ai-tagger` service, preserves existing tag categories, and adds an `ai_tagged` meta tag so the post upgrades automatically if an e621 source is added later.
-2. **`ai-tagger`** (`ai-tagger/`) — FastAPI + ONNX Runtime HTTP service running [`toynya/Z3D-E621-Convnext`](https://huggingface.co/toynya/Z3D-E621-Convnext) on CPU, caching model weights in a Docker-managed `model-cache` volume.
+2. **`ai-tagger`** (`ai-tagger/`) — FastAPI + ONNX Runtime HTTP service on CPU with built-in presets for [`toynya/Z3D-E621-Convnext`](https://huggingface.co/toynya/Z3D-E621-Convnext) (default), RedRocket **JTP-PILOT2** ([`silveroxides/JTP_PILOT2-onnx`](https://huggingface.co/silveroxides/JTP_PILOT2-onnx)), and RedRocket **JTP-3 / Hydra 3.5** ([`AstralFemboy/hydra-3.5-onnx`](https://huggingface.co/AstralFemboy/hydra-3.5-onnx)), caching model weights in a Docker-managed `model-cache` volume.
 
 ## Prerequisites
 
@@ -60,10 +60,14 @@ All settings live in `.env` (see `.env.example`):
 | `AI_THRESHOLD` | No | `0.50` | Minimum confidence threshold sent to the AI tagger |
 | `AI_TAG_NAME` | No | `ai_tagged` | Tracker tag added in the `meta` category to AI-tagged posts |
 | `AI_TAGGER_PORT` | No | `5000` | Host port mapped to the `ai-tagger` container |
-| `MODEL_REPO` | No | `toynya/Z3D-E621-Convnext` | Hugging Face repo for the ONNX model and tag CSV |
-| `MODEL_FILE` | No | `model.onnx` | Model filename inside `MODEL_REPO` |
-| `TAGS_FILE` | No | `tags-selected.csv` | Tag CSV filename inside `MODEL_REPO` |
-| `IMAGE_SIZE` | No | `448` | Input square dimension expected by the ONNX model |
+| `MODEL_PRESET` | No | `z3d` | Built-in model preset: `z3d` (~390 MB, fastest on CPU), `jtp-pilot2` (~1.8 GB), or `jtp-3` (~2.1 GB, Hydra 3.5) |
+| `MODEL_REPO` | No | *(per preset)* | Override Hugging Face repo for the ONNX model and tags |
+| `MODEL_FILE` | No | *(per preset)* | Override ONNX model filename inside `MODEL_REPO` |
+| `MODEL_DATA_FILE` | No | *(per preset)* | Optional external ONNX weights file (e.g. `model.onnx.data` for `jtp-3`) |
+| `TAGS_FILE` | No | *(per preset)* | Override tag CSV/JSON filename inside `MODEL_REPO` |
+| `POS_EMBED_FILE` | No | *(per preset)* | Optional position-embedding `.npy` file (used by `jtp-3`) |
+| `IMAGE_SIZE` | No | *(per preset)* | Override input square size (`448` for `z3d`, `384` for `jtp-pilot2`) or max NaFlex patches (`1024` for `jtp-3`) |
+| `HF_TOKEN` | No | — | Optional Hugging Face token for faster downloads and higher rate limits |
 | `SEARCH_QUERIES` | No | `tag-count:0;ai_tagged source:*e621.net*` | Semicolon-separated list of booru search queries to process |
 | `POLL_INTERVAL` | No | `0` (`300` in `.env.example`) | Seconds between sync runs. Set to `0` to run once and exit |
 | `REQUEST_TIMEOUT` | No | `30` | HTTP timeout (seconds) for booru and e621 requests |
@@ -99,6 +103,7 @@ Returns `200 OK` once the ONNX model is loaded (`503 Service Unavailable` while 
 ```json
 {
   "status": "ok",
+  "preset": "z3d",
   "model": "toynya/Z3D-E621-Convnext",
   "tags_loaded": 9515
 }

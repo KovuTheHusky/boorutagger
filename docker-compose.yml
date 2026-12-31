@@ -6,11 +6,15 @@ services:
     ports:
       - "${AI_TAGGER_PORT:-5000}:5000"
     environment:
-      - MODEL_REPO=${MODEL_REPO:-toynya/Z3D-E621-Convnext}
-      - MODEL_FILE=${MODEL_FILE:-model.onnx}
-      - TAGS_FILE=${TAGS_FILE:-tags-selected.csv}
-      - IMAGE_SIZE=${IMAGE_SIZE:-448}
-      - DEFAULT_THRESHOLD=${AI_THRESHOLD:-0.40}
+      - MODEL_PRESET=${MODEL_PRESET:-z3d}
+      - MODEL_REPO=${MODEL_REPO:-}
+      - MODEL_FILE=${MODEL_FILE:-}
+      - MODEL_DATA_FILE=${MODEL_DATA_FILE:-}
+      - TAGS_FILE=${TAGS_FILE:-}
+      - POS_EMBED_FILE=${POS_EMBED_FILE:-}
+      - IMAGE_SIZE=${IMAGE_SIZE:-}
+      - DEFAULT_THRESHOLD=${AI_THRESHOLD:-}
+      - HF_TOKEN=${HF_TOKEN:-}
     volumes:
       - model-cache:/home/appuser/.cache/huggingface
     healthcheck:
@@ -23,8 +27,8 @@ services:
         ]
       interval: 15s
       timeout: 5s
-      retries: 10
-      start_period: 180s
+      retries: 20
+      start_period: 300s
 
   worker:
     build: ./worker
