@@ -82,24 +82,29 @@ All settings live in `.env` (see `.env.example`):
 
 ## On-Demand Re-tagging (`refresh`)
 
-You can trigger an immediate refresh directly inside the running `worker` container — either for specific post IDs or for every post previously tagged with `AI_TAG_NAME` (`ai_tagged`):
+You can trigger an immediate refresh directly inside the running `worker` container — by post ID/range or by scope flag:
 
 ```bash
-# Refresh a single post, multiple posts, or inclusive ranges (ascending or descending) right now
+# Refresh specific post ID(s) or inclusive ranges (ascending or descending)
 docker exec boorutagger-worker refresh 266
 docker exec boorutagger-worker refresh 266 267 268
 docker exec boorutagger-worker refresh 1-10
 docker exec boorutagger-worker refresh 10-1
 
-# Refresh all previously ai_tagged posts right now (paginated)
-docker exec boorutagger-worker refresh all
+# Refresh by scope (paginated)
+docker exec boorutagger-worker refresh --all          # EVERY post on the booru
+docker exec boorutagger-worker refresh --ai           # Only ai_tagged posts
+docker exec boorutagger-worker refresh --sourced      # Only posts with a source (source:*)
+docker exec boorutagger-worker refresh --unsourced    # Only posts with no source (-source:*)
+docker exec boorutagger-worker refresh --e621         # Only posts with an e621 source
+docker exec boorutagger-worker refresh --query "tag-count:0"
 
-# Add --dry-run to preview, or -v / --verbose to see detailed steps and matched AI tags
+# Add --dry-run to preview, or -v / --verbose for detailed logs & matched AI tags
 docker exec boorutagger-worker refresh 266 --dry-run -v
-docker exec boorutagger-worker refresh all --dry-run
+docker exec boorutagger-worker refresh --ai --dry-run
 ```
 
-*(You can also use `docker compose exec worker refresh ...`, or `docker compose run --rm worker refresh ...` / `python main.py --refresh-ai` if the worker container isn't running.)*
+*(Equivalent top-level flags also work with `python main.py`: `--refresh <ids...>`, `--refresh-all`, `--refresh-ai`, `--refresh-sourced`, `--refresh-unsourced`, `--refresh-e621`, and `--refresh-query "<query>"`.)*
 
 ### Switching AI Models (e.g. `z3d` → `jtp-3`)
 
@@ -108,10 +113,10 @@ docker exec boorutagger-worker refresh all --dry-run
 docker compose up -d --build ai-tagger
 
 # 2. Strip old AI tags and regenerate them across all ai_tagged posts
-docker exec boorutagger-worker refresh all
+docker exec boorutagger-worker refresh --ai
 ```
 
-Each matching post's tags are replaced with the new model's predictions plus `ai_tagged` (or synced directly from e621 if an e621 source is now present).
+Each matching post's tags are replaced with the new model's predictions plus `ai_tagged` (or synced directly from e621 if a match is found via source URL, MD5, or IQDB).
 
 ## Running Locally (Without Docker)
 

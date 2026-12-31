@@ -119,9 +119,14 @@ def find_posts_to_sync(queries=None):
         offset = 0
 
         while not stop_event.is_set():
+            url = (
+                f"{SZURU_URL}/api/posts?query={safe_query}&offset={offset}&limit={PAGE_SIZE}"
+                if query
+                else f"{SZURU_URL}/api/posts?offset={offset}&limit={PAGE_SIZE}"
+            )
             try:
                 res = requests.get(
-                    f"{SZURU_URL}/api/posts?query={safe_query}&offset={offset}&limit={PAGE_SIZE}",
+                    url,
                     headers=headers,
                     timeout=REQUEST_TIMEOUT,
                 )
@@ -733,18 +738,18 @@ def refresh_ai_tagged_posts(dry_run=False):
         )
         sys.exit(1)
 
-    if not LOCAL_AI_URL:
-        print(
-            "Error: Cannot refresh AI-tagged posts because LOCAL_AI_URL is not configured.",
-            file=sys.stderr,
-            flush=True,
-        )
-        sys.exit(1)
-
     sync_once(
         queries=[AI_TAG_NAME],
         dry_run=dry_run,
         label=f"AI tag refresh (query='{AI_TAG_NAME}')",
+    )
+
+
+def refresh_query_posts(query, dry_run=False, label=None):
+    sync_once(
+        queries=[query],
+        dry_run=dry_run,
+        label=label or f"Refresh (query='{query or '*'}')",
     )
 
 
@@ -781,10 +786,42 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description="boorutagger worker for Oxibooru/Szurubooru"
     )
-    parser.add_argument(
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument(
+        "--refresh",
+        nargs="+",
+        metavar="ID_OR_RANGE",
+        help="Re-tag specific post ID(s) or inclusive ranges (e.g. 266, 1-10, 10-1) and exit.",
+    )
+    mode_group.add_argument(
+        "--refresh-all",
+        action="store_true",
+        help="Re-tag EVERY post on the booru and exit.",
+    )
+    mode_group.add_argument(
         "--refresh-ai",
         action="store_true",
         help="Re-tag all posts matching AI_TAG_NAME (replacing previous AI tags) and exit.",
+    )
+    mode_group.add_argument(
+        "--refresh-sourced",
+        action="store_true",
+        help="Re-tag all posts that have a source (query 'source:*') and exit.",
+    )
+    mode_group.add_argument(
+        "--refresh-unsourced",
+        action="store_true",
+        help="Re-tag all posts with no source (query '-source:*') and exit.",
+    )
+    mode_group.add_argument(
+        "--refresh-e621",
+        action="store_true",
+        help="Re-tag all posts with an e621 source (query 'source:*e621.net*') and exit.",
+    )
+    mode_group.add_argument(
+        "--refresh-query",
+        metavar="QUERY",
+        help="Re-tag all posts matching a custom booru search query and exit.",
     )
     parser.add_argument(
         "--dry-run",
@@ -801,13 +838,50 @@ def parse_args(argv=None):
     subparsers = parser.add_subparsers(dest="command")
     refresh_parser = subparsers.add_parser(
         "refresh",
-        help="Re-tag specific post ID(s) or all AI-tagged posts right now.",
+        help="Re-tag posts right now by ID/range or scope flag (--all, --ai, --sourced, --unsourced, --e621, --query).",
     )
     refresh_parser.add_argument(
         "targets",
-        nargs="+",
-        metavar="TARGET",
-        help="'all' (all AI_TAG_NAME posts), post IDs, or inclusive ranges (e.g. 266, 1-10, 10-1).",
+        nargs="*",
+        metavar="ID_OR_RANGE",
+        help="Post IDs or inclusive ranges (e.g. 266, 1-10, 10-1).",
+    )
+    scope_group = refresh_parser.add_mutually_exclusive_group()
+    scope_group.add_argument(
+        "--all",
+        dest="scope_all",
+        action="store_true",
+        help="Re-tag EVERY post on the booru.",
+    )
+    scope_group.add_argument(
+        "--ai",
+        dest="scope_ai",
+        action="store_true",
+        help="Re-tag only posts tagged with AI_TAG_NAME.",
+    )
+    scope_group.add_argument(
+        "--sourced",
+        dest="scope_sourced",
+        action="store_true",
+        help="Re-tag only posts that have a source (query 'source:*').",
+    )
+    scope_group.add_argument(
+        "--unsourced",
+        dest="scope_unsourced",
+        action="store_true",
+        help="Re-tag only posts with no source (query '-source:*').",
+    )
+    scope_group.add_argument(
+        "--e621",
+        dest="scope_e621",
+        action="store_true",
+        help="Re-tag only posts with an e621 source (query 'source:*e621.net*').",
+    )
+    scope_group.add_argument(
+        "--query",
+        dest="scope_query",
+        metavar="QUERY",
+        help="Re-tag all posts matching a custom booru search query.",
     )
     refresh_parser.add_argument(
         "--dry-run",
@@ -857,31 +931,72 @@ def _parse_post_id_targets(targets):
     return post_ids
 
 
-def _run_refresh_command(targets, dry_run=False):
-    lowered = [t.strip().lower() for t in targets]
-    if len(lowered) == 1 and lowered[0] == "all":
-        refresh_ai_tagged_posts(dry_run=dry_run)
-        return
-
-    if "all" in lowered:
-        print(
-            "Error: Use either 'refresh all' or specific post IDs/ranges, not both.",
-            file=sys.stderr,
-            flush=True,
-        )
-        sys.exit(2)
-
+def _run_refresh_ids(targets, dry_run=False):
     try:
         post_ids = _parse_post_id_targets(targets)
     except ValueError as exc:
         print(
-            f"Error: Invalid target '{exc}'. Pass 'all', positive post IDs, or ranges (e.g. 266, 1-10, 10-1).",
+            f"Error: Invalid post ID or range '{exc}'. Pass positive post IDs or ranges (e.g. 266, 1-10, 10-1), "
+            "or use a scope flag (--all, --ai, --sourced, --unsourced, --e621, --query).",
             file=sys.stderr,
             flush=True,
         )
         sys.exit(2)
 
     refresh_posts_by_id(post_ids, dry_run=dry_run)
+
+
+def _run_refresh_subcommand(args):
+    has_scope = any(
+        [
+            args.scope_all,
+            args.scope_ai,
+            args.scope_sourced,
+            args.scope_unsourced,
+            args.scope_e621,
+            args.scope_query is not None,
+        ]
+    )
+
+    if args.targets and has_scope:
+        print(
+            "Error: Pass either post IDs/ranges OR a scope flag (--all, --ai, --sourced, --unsourced, --e621, --query), not both.",
+            file=sys.stderr,
+            flush=True,
+        )
+        sys.exit(2)
+
+    if not args.targets and not has_scope:
+        print(
+            "Error: Specify post IDs/ranges (e.g. 'refresh 266' or 'refresh 1-10') "
+            "or a scope flag (--all, --ai, --sourced, --unsourced, --e621, --query).",
+            file=sys.stderr,
+            flush=True,
+        )
+        sys.exit(2)
+
+    if args.scope_all:
+        refresh_query_posts("", dry_run=args.dry_run, label="Full booru refresh")
+    elif args.scope_ai:
+        refresh_ai_tagged_posts(dry_run=args.dry_run)
+    elif args.scope_sourced:
+        refresh_query_posts(
+            "source:*", dry_run=args.dry_run, label="Sourced posts refresh"
+        )
+    elif args.scope_unsourced:
+        refresh_query_posts(
+            "-source:*", dry_run=args.dry_run, label="Unsourced posts refresh"
+        )
+    elif args.scope_e621:
+        refresh_query_posts(
+            "source:*e621.net*",
+            dry_run=args.dry_run,
+            label="e621-sourced posts refresh",
+        )
+    elif args.scope_query is not None:
+        refresh_query_posts(args.scope_query, dry_run=args.dry_run)
+    else:
+        _run_refresh_ids(args.targets, dry_run=args.dry_run)
 
 
 def main():
@@ -894,11 +1009,43 @@ def main():
     signal.signal(signal.SIGTERM, _handle_shutdown)
 
     if args.command == "refresh":
-        _run_refresh_command(args.targets, dry_run=args.dry_run)
+        _run_refresh_subcommand(args)
+        return
+
+    if args.refresh:
+        _run_refresh_ids(args.refresh, dry_run=args.dry_run)
+        return
+
+    if args.refresh_all:
+        refresh_query_posts("", dry_run=args.dry_run, label="Full booru refresh")
         return
 
     if args.refresh_ai:
         refresh_ai_tagged_posts(dry_run=args.dry_run)
+        return
+
+    if args.refresh_sourced:
+        refresh_query_posts(
+            "source:*", dry_run=args.dry_run, label="Sourced posts refresh"
+        )
+        return
+
+    if args.refresh_unsourced:
+        refresh_query_posts(
+            "-source:*", dry_run=args.dry_run, label="Unsourced posts refresh"
+        )
+        return
+
+    if args.refresh_e621:
+        refresh_query_posts(
+            "source:*e621.net*",
+            dry_run=args.dry_run,
+            label="e621-sourced posts refresh",
+        )
+        return
+
+    if args.refresh_query is not None:
+        refresh_query_posts(args.refresh_query, dry_run=args.dry_run)
         return
 
     if REFRESH_AI_TAGS:
