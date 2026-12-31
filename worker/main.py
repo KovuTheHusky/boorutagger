@@ -59,10 +59,16 @@ POLL_INTERVAL = int(os.getenv("POLL_INTERVAL", "0"))
 REQUEST_TIMEOUT = int(os.getenv("REQUEST_TIMEOUT", "30"))
 AI_TIMEOUT = int(os.getenv("AI_TIMEOUT", "120"))
 REFRESH_AI_TAGS = _env_bool("REFRESH_AI_TAGS", default=False)
+VERBOSE = _env_bool("VERBOSE", default=False)
 PAGE_SIZE = 100
 # ---------------------
 
 stop_event = threading.Event()
+
+
+def log_verbose(message):
+    if VERBOSE:
+        print(message, flush=True)
 
 
 def validate_config():
@@ -283,7 +289,7 @@ def _extract_e621_post_data(data, headers):
 
 
 def get_e621_data(post_id):
-    print(f"Fetching e621 post {post_id}...", flush=True)
+    log_verbose(f"Fetching e621 post {post_id}...")
     headers = _e621_headers()
 
     try:
@@ -317,7 +323,7 @@ def find_e621_by_md5(md5_hash):
     if not md5_hash:
         return None, {}, []
 
-    print(f"Checking e621 by MD5 ({md5_hash})...", flush=True)
+    log_verbose(f"Checking e621 by MD5 ({md5_hash})...")
     headers = _e621_headers()
 
     try:
@@ -342,7 +348,7 @@ def find_e621_by_md5(md5_hash):
 
     matched = posts[0]
     e621_id = matched.get("id")
-    print(f"Matched e621 post {e621_id} via MD5!", flush=True)
+    log_verbose(f"Matched e621 post {e621_id} via MD5!")
     tags_dict, sources = _extract_e621_post_data(matched, headers)
     if e621_id:
         sources = [f"https://e621.net/posts/{e621_id}"] + sources
@@ -354,9 +360,8 @@ def find_e621_by_iqdb(image_bytes):
     if not image_bytes:
         return None, 0.0, {}, []
 
-    print(
-        f"Checking e621 IQDB visual similarity (min_score={E621_IQDB_MIN_SCORE:.1f})...",
-        flush=True,
+    log_verbose(
+        f"Checking e621 IQDB visual similarity (min_score={E621_IQDB_MIN_SCORE:.1f})..."
     )
     headers = _e621_headers()
 
@@ -393,16 +398,14 @@ def find_e621_by_iqdb(image_bytes):
     e621_id = best["post_id"]
 
     if best_score < E621_IQDB_MIN_SCORE:
-        print(
+        log_verbose(
             f"Best e621 IQDB match (post {e621_id}, score={best_score:.1f}) "
-            f"is below threshold ({E621_IQDB_MIN_SCORE:.1f}).",
-            flush=True,
+            f"is below threshold ({E621_IQDB_MIN_SCORE:.1f})."
         )
         return None, best_score, {}, []
 
-    print(
-        f"Matched e621 post {e621_id} via IQDB (score={best_score:.1f})!",
-        flush=True,
+    log_verbose(
+        f"Matched e621 post {e621_id} via IQDB (score={best_score:.1f})!"
     )
     embedded_post = best.get("post")
     if isinstance(embedded_post, dict) and "tags" in embedded_post:
@@ -420,7 +423,7 @@ def _download_booru_file(relative_url):
 
     clean_url = relative_url.lstrip("/")
     full_url = f"{SZURU_URL}/{clean_url}"
-    print(f"Downloading image from booru: {full_url}", flush=True)
+    log_verbose(f"Downloading image from booru: {full_url}")
 
     try:
         img_res = requests.get(
@@ -459,9 +462,8 @@ def get_ai_tags(post, image_bytes=None):
     threshold_label = (
         "auto" if AI_THRESHOLD == "auto" else f"{AI_THRESHOLD:.0%}"
     )
-    print(
-        f"Analyzing image with local AI (threshold={threshold_label})...",
-        flush=True,
+    log_verbose(
+        f"Analyzing image with local AI (threshold={threshold_label})..."
     )
     files = {"file": ("image.jpg", image_bytes)}
     try:
@@ -484,10 +486,11 @@ def get_ai_tags(post, image_bytes=None):
 
     tags_dict = ai_res.json().get("tags", {})
 
-    print("\n--- AI Analysis Results ---", flush=True)
-    for tag, confidence in tags_dict.items():
-        print(f"  {tag}: {confidence:.1%}", flush=True)
-    print("---------------------------\n", flush=True)
+    if VERBOSE:
+        print("\n--- AI Analysis Results ---", flush=True)
+        for tag, confidence in tags_dict.items():
+            print(f"  {tag}: {confidence:.1%}", flush=True)
+        print("---------------------------\n", flush=True)
 
     # The AI just returns tag names. We assign them to "default" so they don't crash the script.
     # If the tag already exists in your DB, the update function will preserve its true category!
@@ -504,7 +507,7 @@ def update_szuru_post(szuru_post, categorized_tags, additional_sources, update_c
     headers = get_auth_headers()
     szuru_id = szuru_post["id"]
 
-    print(f"Syncing {len(categorized_tags)} tags to post {szuru_id}...", flush=True)
+    log_verbose(f"Syncing {len(categorized_tags)} tags to post {szuru_id}...")
 
     for tag_name, category in categorized_tags.items():
         safe_tag = urllib.parse.quote(tag_name, safe="")
@@ -566,43 +569,45 @@ def update_szuru_post(szuru_post, categorized_tags, additional_sources, update_c
         )
     except requests.RequestException as exc:
         print(f"Error updating post {szuru_id}: {exc}", flush=True)
-        return
+        return False
 
     if update_res.status_code == 200:
-        print(f"DONE: Post {szuru_id} updated successfully.", flush=True)
-    else:
-        print(
-            f"Error updating post: {update_res.status_code} - {update_res.text}",
-            flush=True,
-        )
+        return True
+
+    print(
+        f"Error updating post {szuru_id}: {update_res.status_code} - {update_res.text}",
+        flush=True,
+    )
+    return False
 
 
-def _apply_e621_sync(post, tags_dict, additional_sources, dry_run, via):
+def _apply_e621_sync(
+    post, tags_dict, additional_sources, dry_run, via, prefix
+):
     if not tags_dict:
+        print(f"{prefix}: skipped ({via} returned no tags)", flush=True)
         return
     if dry_run:
         print(
-            f"[DRY RUN] Would sync {len(tags_dict)} e621 tag(s) ({via}) to post {post['id']}.",
+            f"{prefix}: [DRY RUN] would sync {len(tags_dict)} tags ({via})",
             flush=True,
         )
-    else:
-        update_szuru_post(
-            post, tags_dict, additional_sources, update_category=True
-        )
+    elif update_szuru_post(
+        post, tags_dict, additional_sources, update_category=True
+    ):
+        print(f"{prefix}: synced {len(tags_dict)} tags ({via})", flush=True)
 
 
 def process_posts(posts, dry_run=False, label="Sync"):
-    print(
-        f"--- {label} triggered: Found {len(posts)} post(s) to process ---",
-        flush=True,
-    )
+    print(f"--- {label}: {len(posts)} post(s) ---", flush=True)
 
     total = len(posts)
     for idx, post in enumerate(posts, start=1):
         if stop_event.is_set():
             break
 
-        print(f"[{idx}/{total}] Processing post {post['id']}...", flush=True)
+        prefix = f"[{idx}/{total}] Post {post['id']}"
+        log_verbose(f"{prefix}: starting...")
         source = post.get("source") or ""
         match = re.search(r"e621\.net/posts/(\d+)", source)
 
@@ -615,7 +620,8 @@ def process_posts(posts, dry_run=False, label="Sync"):
                 tags_dict,
                 additional_sources,
                 dry_run,
-                via=f"source e621 #{e621_id}",
+                via=f"e621 #{e621_id} via source",
+                prefix=prefix,
             )
             if idx < total:
                 time.sleep(1)
@@ -645,7 +651,8 @@ def process_posts(posts, dry_run=False, label="Sync"):
                         tags_dict,
                         additional_sources,
                         dry_run,
-                        via=f"MD5 -> e621 #{e621_id}",
+                        via=f"e621 #{e621_id} via MD5",
+                        prefix=prefix,
                     )
                     if idx < total:
                         time.sleep(1)
@@ -678,7 +685,8 @@ def process_posts(posts, dry_run=False, label="Sync"):
                         tags_dict,
                         additional_sources,
                         dry_run,
-                        via=f"IQDB score={score:.1f} -> e621 #{e621_id}",
+                        via=f"e621 #{e621_id} via IQDB {score:.1f}%",
+                        prefix=prefix,
                     )
                     if idx < total:
                         time.sleep(1)
@@ -689,15 +697,15 @@ def process_posts(posts, dry_run=False, label="Sync"):
         if tags_dict:
             if dry_run:
                 print(
-                    f"[DRY RUN] Would replace tags on post {post['id']} with {len(tags_dict)} AI tag(s).",
+                    f"{prefix}: [DRY RUN] would sync {len(tags_dict)} tags (AI)",
                     flush=True,
                 )
-            else:
-                # Pass update_category=False so the AI doesn't overwrite
-                # curated e621 categories with "default"
-                update_szuru_post(
-                    post, tags_dict, [], update_category=False
-                )
+            elif update_szuru_post(
+                post, tags_dict, [], update_category=False
+            ):
+                print(f"{prefix}: synced {len(tags_dict)} tags (AI)", flush=True)
+        else:
+            print(f"{prefix}: skipped (no tags)", flush=True)
 
         if hit_e621_api and idx < total:
             time.sleep(1)
@@ -783,6 +791,12 @@ def parse_args(argv=None):
         action="store_true",
         help="Preview tagging changes without updating posts on the booru.",
     )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="Show detailed per-step logs and matched AI tags with confidence scores.",
+    )
 
     subparsers = parser.add_subparsers(dest="command")
     refresh_parser = subparsers.add_parser(
@@ -798,7 +812,15 @@ def parse_args(argv=None):
     refresh_parser.add_argument(
         "--dry-run",
         action="store_true",
+        default=argparse.SUPPRESS,
         help="Preview tagging changes without updating posts on the booru.",
+    )
+    refresh_parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Show detailed per-step logs and matched AI tags with confidence scores.",
     )
 
     return parser.parse_args(argv)
@@ -863,7 +885,10 @@ def _run_refresh_command(targets, dry_run=False):
 
 
 def main():
+    global VERBOSE
     args = parse_args()
+    if args.verbose:
+        VERBOSE = True
     validate_config()
     signal.signal(signal.SIGINT, _handle_shutdown)
     signal.signal(signal.SIGTERM, _handle_shutdown)

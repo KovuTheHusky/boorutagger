@@ -76,6 +76,7 @@ All settings live in `.env` (see `.env.example`):
 | `SEARCH_QUERIES` | No | `tag-count:0;ai_tagged source:*e621.net*` | Semicolon-separated list of booru search queries to process |
 | `POLL_INTERVAL` | No | `0` (`300` in `.env.example`) | Seconds between sync runs. Set to `0` to run once and exit |
 | `REFRESH_AI_TAGS` | No | `false` | If `true`, re-tags all `AI_TAG_NAME` posts once on startup before resuming normal polling |
+| `VERBOSE` | No | `false` | If `true`, logs detailed pipeline steps and individual AI tag confidence scores (or pass `-v` / `--verbose`) |
 | `REQUEST_TIMEOUT` | No | `30` | HTTP timeout (seconds) for booru and e621 requests |
 | `AI_TIMEOUT` | No | `120` | HTTP timeout (seconds) for AI inference requests |
 
@@ -93,8 +94,8 @@ docker exec boorutagger-worker refresh 10-1
 # Refresh all previously ai_tagged posts right now (paginated)
 docker exec boorutagger-worker refresh all
 
-# Add --dry-run to preview without modifying posts on the booru
-docker exec boorutagger-worker refresh 266 --dry-run
+# Add --dry-run to preview, or -v / --verbose to see detailed steps and matched AI tags
+docker exec boorutagger-worker refresh 266 --dry-run -v
 docker exec boorutagger-worker refresh all --dry-run
 ```
 
