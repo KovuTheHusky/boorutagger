@@ -6,9 +6,11 @@ Automated tagging stack for **Oxibooru** and **Szurubooru** boards, combining di
 
 This repository includes two services orchestrated via Docker Compose:
 
-1. **`worker`** (`worker/`) — Polls your Oxibooru/Szurubooru board for posts matching your search queries (by default, untagged posts and previously AI-tagged posts that now have an e621 source):
-   - **e621 Sync**: If a post's source contains an `e621.net/posts/<id>` URL, fetches categorized tags (`artist`, `copyright`, `character`, `species`, `meta`, `lore`, `invalid`, `general`) and source URLs directly from e621 and updates tag categories on your booru.
-   - **Local AI Fallback**: If no e621 source is present, downloads the image and sends it to the `ai-tagger` service, preserves existing tag categories, and adds an `ai_tagged` meta tag so the post upgrades automatically if an e621 source is added later.
+1. **`worker`** (`worker/`) — Polls your Oxibooru/Szurubooru board for posts matching your search queries (by default, untagged posts and previously AI-tagged posts that now have an e621 source) using a 4-stage pipeline:
+   - **Stage 1 — e621 Source URL**: If a post's source contains an `e621.net/posts/<id>` URL, fetches categorized tags (`artist`, `copyright`, `character`, `species`, `meta`, `lore`, `invalid`, `general`) and source URLs directly from e621 and updates tag categories on your booru.
+   - **Stage 2 — e621 MD5 Lookup** *(enabled by default)*: Checks e621 by exact file MD5 hash (`md5:<hash>`). If found, syncs official e621 tags/categories and attaches `https://e621.net/posts/<id>` to the post's source.
+   - **Stage 3 — e621 IQDB Similarity** *(optional, opt-in)*: Uploads the image to e621's IQDB reverse image search (`E621_IQDB_ENABLED=true`) and syncs official e621 tags + URL when the similarity score meets `E621_IQDB_MIN_SCORE`.
+   - **Stage 4 — Local AI Fallback**: If no e621 match is found, sends the image to the `ai-tagger` service, preserves existing tag categories, and adds an `ai_tagged` meta tag so the post upgrades automatically if an e621 source is added later.
 2. **`ai-tagger`** (`ai-tagger/`) — FastAPI + ONNX Runtime HTTP service on CPU with built-in presets for [`toynya/Z3D-E621-Convnext`](https://huggingface.co/toynya/Z3D-E621-Convnext) (default), RedRocket **JTP-PILOT2** ([`silveroxides/JTP_PILOT2-onnx`](https://huggingface.co/silveroxides/JTP_PILOT2-onnx)), and RedRocket **JTP-3 / Hydra 3.5** ([`AstralFemboy/hydra-3.5-onnx`](https://huggingface.co/AstralFemboy/hydra-3.5-onnx)), caching model weights in a Docker-managed `model-cache` volume.
 
 ## Prerequisites
@@ -56,6 +58,9 @@ All settings live in `.env` (see `.env.example`):
 | `E621_USER` | No | — | Your e621 username (used for Basic Auth and `User-Agent`) |
 | `E621_API_KEY` | No | — | Your e621 API key |
 | `E621_USER_AGENT` | No | `boorutagger/1.0 (by <E621_USER> on e621)` | Custom `User-Agent` header required by e621 |
+| `E621_MD5_LOOKUP` | No | `true` | Look up posts without an e621 source by exact MD5 hash on e621 before AI tagging |
+| `E621_IQDB_ENABLED` | No | `false` | Opt-in visual similarity search via e621 IQDB before AI tagging |
+| `E621_IQDB_MIN_SCORE` | No | `90.0` | Minimum e621 IQDB similarity score (`0`–`100`) required to accept a match |
 | `LOCAL_AI_URL` | No | `http://ai-tagger:5000/tag` | AI tagger endpoint. Leave empty to disable AI tagging |
 | `AI_THRESHOLD` | No | `auto` | Confidence threshold: `auto` (`z3d`=`0.50`, `jtp-pilot2`=`0.25`, `jtp-3`=per-tag calibrated F1 thresholds + tag implications) or a fixed float (e.g. `0.50`) |
 | `AI_TAG_NAME` | No | `ai_tagged` | Tracker tag added in the `meta` category to AI-tagged posts |

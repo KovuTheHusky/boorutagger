@@ -1,5 +1,6 @@
 import argparse
 import base64
+import hashlib
 import os
 import re
 import signal
@@ -21,6 +22,19 @@ USER_AGENT = os.getenv("E621_USER_AGENT", "").strip() or (
     if E621_USER
     else "boorutagger/1.0"
 )
+
+
+def _env_bool(name, default=False):
+    raw = os.getenv(name, "").strip().lower()
+    if not raw:
+        return default
+    return raw in ("1", "true", "yes", "on")
+
+
+E621_MD5_LOOKUP = _env_bool("E621_MD5_LOOKUP", default=True)
+E621_IQDB_ENABLED = _env_bool("E621_IQDB_ENABLED", default=False)
+E621_IQDB_MIN_SCORE = float(os.getenv("E621_IQDB_MIN_SCORE", "90.0"))
+E621_IQDB_MAX_BYTES = 10 * 1024 * 1024  # Use thumbnail if original exceeds 10 MB
 
 SZURU_URL = os.getenv("SZURU_URL", "").strip().rstrip("/")
 SZURU_USER = os.getenv("SZURU_USER", "").strip()
@@ -44,11 +58,7 @@ SEARCH_QUERIES = [
 POLL_INTERVAL = int(os.getenv("POLL_INTERVAL", "0"))
 REQUEST_TIMEOUT = int(os.getenv("REQUEST_TIMEOUT", "30"))
 AI_TIMEOUT = int(os.getenv("AI_TIMEOUT", "120"))
-REFRESH_AI_TAGS = os.getenv("REFRESH_AI_TAGS", "").strip().lower() in (
-    "1",
-    "true",
-    "yes",
-)
+REFRESH_AI_TAGS = _env_bool("REFRESH_AI_TAGS", default=False)
 PAGE_SIZE = 100
 # ---------------------
 
@@ -240,12 +250,41 @@ def _resolve_e621_tag_categories(tag_names, headers):
     }
 
 
-def get_e621_data(post_id):
-    print(f"Fetching e621 post {post_id}...", flush=True)
+def _e621_headers():
     headers = {"User-Agent": USER_AGENT}
     if E621_USER and E621_API_KEY:
         auth = base64.b64encode(f"{E621_USER}:{E621_API_KEY}".encode()).decode()
         headers["Authorization"] = f"Basic {auth}"
+    return headers
+
+
+def _extract_e621_post_data(data, headers):
+    """Extract (categorized_tags, sources) from an e621 post object (v1 dict or v2 list tags)."""
+    if not isinstance(data, dict) or "tags" not in data:
+        return {}, []
+
+    e621_tags = data["tags"]
+    e621_sources = list(data.get("sources") or [])
+
+    if isinstance(e621_tags, dict):
+        categorized_tags = {}
+        for e621_cat, szuru_cat in E621_CATEGORY_NAME_MAP.items():
+            for tag in e621_tags.get(e621_cat, []):
+                categorized_tags[tag] = szuru_cat
+    elif isinstance(e621_tags, list):
+        tag_list = [
+            t["name"] if isinstance(t, dict) else str(t) for t in e621_tags
+        ]
+        categorized_tags = _resolve_e621_tag_categories(tag_list, headers)
+    else:
+        categorized_tags = {}
+
+    return categorized_tags, e621_sources
+
+
+def get_e621_data(post_id):
+    print(f"Fetching e621 post {post_id}...", flush=True)
+    headers = _e621_headers()
 
     try:
         res = requests.get(
@@ -270,54 +309,152 @@ def get_e621_data(post_id):
         )
         return {}, []
 
-    e621_tags = data["tags"]
-    e621_sources = data.get("sources", [])
-
-    if isinstance(e621_tags, dict):
-        categorized_tags = {}
-        for e621_cat, szuru_cat in E621_CATEGORY_NAME_MAP.items():
-            for tag in e621_tags.get(e621_cat, []):
-                categorized_tags[tag] = szuru_cat
-    elif isinstance(e621_tags, list):
-        tag_list = [
-            t["name"] if isinstance(t, dict) else str(t) for t in e621_tags
-        ]
-        categorized_tags = _resolve_e621_tag_categories(tag_list, headers)
-    else:
-        categorized_tags = {}
-
-    return categorized_tags, e621_sources
+    return _extract_e621_post_data(data, headers)
 
 
-def get_ai_tags(post):
-    """Downloads the image from Oxibooru/Szurubooru and sends it to the local AI."""
-    if not LOCAL_AI_URL:
+def find_e621_by_md5(md5_hash):
+    """Look up an exact e621 post by MD5 hash. Returns (post_id, tags_dict, sources) or (None, {}, [])."""
+    if not md5_hash:
+        return None, {}, []
+
+    print(f"Checking e621 by MD5 ({md5_hash})...", flush=True)
+    headers = _e621_headers()
+
+    try:
+        res = requests.get(
+            "https://e621.net/posts.json",
+            params={"tags": f"md5:{md5_hash}"},
+            headers=headers,
+            timeout=REQUEST_TIMEOUT,
+        )
+    except requests.RequestException as exc:
+        print(f"Error checking e621 MD5: {exc}", flush=True)
+        return None, {}, []
+
+    if res.status_code != 200:
+        print(f"Error checking e621 MD5: HTTP {res.status_code}", flush=True)
+        return None, {}, []
+
+    body = res.json()
+    posts = body.get("posts", []) if isinstance(body, dict) else body
+    if not isinstance(posts, list) or not posts:
+        return None, {}, []
+
+    matched = posts[0]
+    e621_id = matched.get("id")
+    print(f"Matched e621 post {e621_id} via MD5!", flush=True)
+    tags_dict, sources = _extract_e621_post_data(matched, headers)
+    if e621_id:
+        sources = [f"https://e621.net/posts/{e621_id}"] + sources
+    return e621_id, tags_dict, sources
+
+
+def find_e621_by_iqdb(image_bytes):
+    """Look up a visually similar e621 post via IQDB. Returns (post_id, score, tags_dict, sources) or (None, 0.0, {}, [])."""
+    if not image_bytes:
+        return None, 0.0, {}, []
+
+    print(
+        f"Checking e621 IQDB visual similarity (min_score={E621_IQDB_MIN_SCORE:.1f})...",
+        flush=True,
+    )
+    headers = _e621_headers()
+
+    try:
+        res = requests.post(
+            "https://e621.net/iqdb_queries.json",
+            files={"search[file]": ("image.jpg", image_bytes)},
+            headers=headers,
+            timeout=REQUEST_TIMEOUT,
+        )
+    except requests.RequestException as exc:
+        print(f"Error querying e621 IQDB: {exc}", flush=True)
+        return None, 0.0, {}, []
+
+    if res.status_code != 200:
+        print(f"Error querying e621 IQDB: HTTP {res.status_code}", flush=True)
+        return None, 0.0, {}, []
+
+    body = res.json()
+    matches = body.get("posts", []) if isinstance(body, dict) else body
+    if not isinstance(matches, list) or not matches:
+        return None, 0.0, {}, []
+
+    scored = [
+        m
+        for m in matches
+        if isinstance(m, dict) and m.get("post_id") is not None
+    ]
+    if not scored:
+        return None, 0.0, {}, []
+
+    best = max(scored, key=lambda m: float(m.get("score", 0.0)))
+    best_score = float(best.get("score", 0.0))
+    e621_id = best["post_id"]
+
+    if best_score < E621_IQDB_MIN_SCORE:
         print(
-            f"Skipping post {post['id']}: no e621 source and LOCAL_AI_URL is not configured.",
+            f"Best e621 IQDB match (post {e621_id}, score={best_score:.1f}) "
+            f"is below threshold ({E621_IQDB_MIN_SCORE:.1f}).",
             flush=True,
         )
-        return {}
+        return None, best_score, {}, []
 
-    content_url = post["contentUrl"].lstrip("/")
-    img_url = f"{SZURU_URL}/{content_url}"
-    print(f"Downloading image for AI analysis: {img_url}", flush=True)
+    print(
+        f"Matched e621 post {e621_id} via IQDB (score={best_score:.1f})!",
+        flush=True,
+    )
+    embedded_post = best.get("post")
+    if isinstance(embedded_post, dict) and "tags" in embedded_post:
+        tags_dict, sources = _extract_e621_post_data(embedded_post, headers)
+    else:
+        tags_dict, sources = get_e621_data(e621_id)
+
+    sources = [f"https://e621.net/posts/{e621_id}"] + sources
+    return e621_id, best_score, tags_dict, sources
+
+
+def _download_booru_file(relative_url):
+    if not relative_url:
+        return None
+
+    clean_url = relative_url.lstrip("/")
+    full_url = f"{SZURU_URL}/{clean_url}"
+    print(f"Downloading image from booru: {full_url}", flush=True)
 
     try:
         img_res = requests.get(
-            img_url,
+            full_url,
             headers=get_auth_headers(json_content=False),
             timeout=REQUEST_TIMEOUT,
         )
     except requests.RequestException as exc:
         print(f"Failed to download image from booru: {exc}", flush=True)
-        return {}
+        return None
 
     if img_res.status_code != 200:
         print(
             f"Failed to download image from booru: {img_res.status_code}",
             flush=True,
         )
+        return None
+
+    return img_res.content
+
+
+def get_ai_tags(post, image_bytes=None):
+    """Downloads the image from Oxibooru/Szurubooru (if not already fetched) and sends it to the local AI."""
+    if not LOCAL_AI_URL:
+        print(
+            f"Skipping post {post['id']}: no e621 match and LOCAL_AI_URL is not configured.",
+            flush=True,
+        )
         return {}
+
+    if image_bytes is None:
+        image_bytes = _download_booru_file(post.get("contentUrl"))
+        if image_bytes is None:
+            return {}
 
     threshold_label = (
         "auto" if AI_THRESHOLD == "auto" else f"{AI_THRESHOLD:.0%}"
@@ -326,7 +463,7 @@ def get_ai_tags(post):
         f"Analyzing image with local AI (threshold={threshold_label})...",
         flush=True,
     )
-    files = {"file": ("image.jpg", img_res.content)}
+    files = {"file": ("image.jpg", image_bytes)}
     try:
         ai_res = requests.post(
             LOCAL_AI_URL,
@@ -440,6 +577,20 @@ def update_szuru_post(szuru_post, categorized_tags, additional_sources, update_c
         )
 
 
+def _apply_e621_sync(post, tags_dict, additional_sources, dry_run, via):
+    if not tags_dict:
+        return
+    if dry_run:
+        print(
+            f"[DRY RUN] Would sync {len(tags_dict)} e621 tag(s) ({via}) to post {post['id']}.",
+            flush=True,
+        )
+    else:
+        update_szuru_post(
+            post, tags_dict, additional_sources, update_category=True
+        )
+
+
 def process_posts(posts, dry_run=False, label="Sync"):
     print(
         f"--- {label} triggered: Found {len(posts)} post(s) to process ---",
@@ -455,38 +606,101 @@ def process_posts(posts, dry_run=False, label="Sync"):
         source = post.get("source") or ""
         match = re.search(r"e621\.net/posts/(\d+)", source)
 
+        # Stage 1: Exact e621 URL in post source
         if match:
-            # Route 1: Exact e621 match
             e621_id = match.group(1)
             tags_dict, additional_sources = get_e621_data(e621_id)
-            if tags_dict:
-                if dry_run:
-                    print(
-                        f"[DRY RUN] Would sync {len(tags_dict)} e621 tag(s) to post {post['id']}.",
-                        flush=True,
-                    )
-                else:
-                    update_szuru_post(
-                        post, tags_dict, additional_sources, update_category=True
-                    )
-            # Respect e621 API rate limit (max 2 req/sec; 1s is safe)
+            _apply_e621_sync(
+                post,
+                tags_dict,
+                additional_sources,
+                dry_run,
+                via=f"source e621 #{e621_id}",
+            )
             if idx < total:
                 time.sleep(1)
-        else:
-            # Route 2: Local AI Tagger
-            tags_dict = get_ai_tags(post)
-            if tags_dict:
-                if dry_run:
-                    print(
-                        f"[DRY RUN] Would replace tags on post {post['id']} with {len(tags_dict)} AI tag(s).",
-                        flush=True,
+            continue
+
+        cached_image_bytes = None
+        hit_e621_api = False
+
+        # Stage 2: Exact MD5 hash lookup on e621
+        if E621_MD5_LOOKUP:
+            md5_hash = (post.get("checksumMD5") or "").strip().lower()
+            if not md5_hash:
+                cached_image_bytes = _download_booru_file(
+                    post.get("contentUrl")
+                )
+                if cached_image_bytes:
+                    md5_hash = hashlib.md5(cached_image_bytes).hexdigest()
+
+            if md5_hash:
+                hit_e621_api = True
+                e621_id, tags_dict, additional_sources = find_e621_by_md5(
+                    md5_hash
+                )
+                if e621_id and tags_dict:
+                    _apply_e621_sync(
+                        post,
+                        tags_dict,
+                        additional_sources,
+                        dry_run,
+                        via=f"MD5 -> e621 #{e621_id}",
                     )
-                else:
-                    # Pass update_category=False so the AI doesn't overwrite
-                    # curated e621 categories with "default"
-                    update_szuru_post(
-                        post, tags_dict, [], update_category=False
+                    if idx < total:
+                        time.sleep(1)
+                    continue
+
+        # Stage 3: Opt-in e621 IQDB visual similarity lookup
+        if E621_IQDB_ENABLED:
+            iqdb_bytes = None
+            file_size = post.get("fileSize") or 0
+            post_type = (post.get("type") or "image").lower()
+            if post_type != "image" or file_size > E621_IQDB_MAX_BYTES:
+                iqdb_bytes = _download_booru_file(post.get("thumbnailUrl"))
+            if iqdb_bytes is None:
+                if cached_image_bytes is None:
+                    cached_image_bytes = _download_booru_file(
+                        post.get("contentUrl")
                     )
+                iqdb_bytes = cached_image_bytes
+
+            if iqdb_bytes:
+                if hit_e621_api:
+                    time.sleep(1)
+                hit_e621_api = True
+                e621_id, score, tags_dict, additional_sources = (
+                    find_e621_by_iqdb(iqdb_bytes)
+                )
+                if e621_id and tags_dict:
+                    _apply_e621_sync(
+                        post,
+                        tags_dict,
+                        additional_sources,
+                        dry_run,
+                        via=f"IQDB score={score:.1f} -> e621 #{e621_id}",
+                    )
+                    if idx < total:
+                        time.sleep(1)
+                    continue
+
+        # Stage 4: Local AI Tagger fallback
+        tags_dict = get_ai_tags(post, image_bytes=cached_image_bytes)
+        if tags_dict:
+            if dry_run:
+                print(
+                    f"[DRY RUN] Would replace tags on post {post['id']} with {len(tags_dict)} AI tag(s).",
+                    flush=True,
+                )
+            else:
+                # Pass update_category=False so the AI doesn't overwrite
+                # curated e621 categories with "default"
+                update_szuru_post(
+                    post, tags_dict, [], update_category=False
+                )
+
+        if hit_e621_api and idx < total:
+            time.sleep(1)
 
 
 def sync_once(queries=None, dry_run=False, label="Sync"):
