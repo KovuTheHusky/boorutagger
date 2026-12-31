@@ -55,19 +55,31 @@ SEARCH_QUERIES = [
     if q.strip()
 ]
 
+def _env_verbosity(name):
+    raw = os.getenv(name, "").strip().lower()
+    if not raw or raw in ("0", "false", "no", "off"):
+        return 0
+    if raw in ("true", "yes", "on"):
+        return 1
+    try:
+        return max(int(raw), 0)
+    except ValueError:
+        return 0
+
+
 POLL_INTERVAL = int(os.getenv("POLL_INTERVAL", "0"))
 REQUEST_TIMEOUT = int(os.getenv("REQUEST_TIMEOUT", "30"))
 AI_TIMEOUT = int(os.getenv("AI_TIMEOUT", "120"))
 REFRESH_AI_TAGS = _env_bool("REFRESH_AI_TAGS", default=False)
-VERBOSE = _env_bool("VERBOSE", default=False)
+VERBOSITY = _env_verbosity("VERBOSE")
 PAGE_SIZE = 100
 # ---------------------
 
 stop_event = threading.Event()
 
 
-def log_verbose(message):
-    if VERBOSE:
+def log_verbose(message, level=1):
+    if VERBOSITY >= level:
         print(message, flush=True)
 
 
@@ -491,7 +503,7 @@ def get_ai_tags(post, image_bytes=None):
 
     tags_dict = ai_res.json().get("tags", {})
 
-    if VERBOSE:
+    if VERBOSITY >= 2:
         print("\n--- AI Analysis Results ---", flush=True)
         for tag, confidence in tags_dict.items():
             print(f"  {tag}: {confidence:.1%}", flush=True)
@@ -831,8 +843,9 @@ def parse_args(argv=None):
     parser.add_argument(
         "-v",
         "--verbose",
-        action="store_true",
-        help="Show detailed per-step logs and matched AI tags with confidence scores.",
+        action="count",
+        default=0,
+        help="Increase log verbosity: -v for per-step logs, -vv to also list matched AI tags.",
     )
 
     subparsers = parser.add_subparsers(dest="command")
@@ -892,9 +905,10 @@ def parse_args(argv=None):
     refresh_parser.add_argument(
         "-v",
         "--verbose",
-        action="store_true",
-        default=argparse.SUPPRESS,
-        help="Show detailed per-step logs and matched AI tags with confidence scores.",
+        dest="sub_verbose",
+        action="count",
+        default=0,
+        help="Increase log verbosity: -v for per-step logs, -vv to also list matched AI tags.",
     )
 
     return parser.parse_args(argv)
@@ -1000,10 +1014,11 @@ def _run_refresh_subcommand(args):
 
 
 def main():
-    global VERBOSE
+    global VERBOSITY
     args = parse_args()
-    if args.verbose:
-        VERBOSE = True
+    cli_verbosity = args.verbose + getattr(args, "sub_verbose", 0)
+    if cli_verbosity > 0:
+        VERBOSITY = max(VERBOSITY, cli_verbosity)
     validate_config()
     signal.signal(signal.SIGINT, _handle_shutdown)
     signal.signal(signal.SIGTERM, _handle_shutdown)

@@ -76,7 +76,7 @@ All settings live in `.env` (see `.env.example`):
 | `SEARCH_QUERIES` | No | `tag-count:0;ai_tagged source:*e621.net*` | Semicolon-separated list of booru search queries to process |
 | `POLL_INTERVAL` | No | `0` (`300` in `.env.example`) | Seconds between sync runs. Set to `0` to run once and exit |
 | `REFRESH_AI_TAGS` | No | `false` | If `true`, re-tags all `AI_TAG_NAME` posts once on startup before resuming normal polling |
-| `VERBOSE` | No | `false` | If `true`, logs detailed pipeline steps and individual AI tag confidence scores (or pass `-v` / `--verbose`) |
+| `VERBOSE` | No | `0` | Log verbosity: `0`/`false` (one summary line per post), `1`/`true` (per-step logs, same as `-v`), or `2` (also lists matched AI tags, same as `-vv`) |
 | `REQUEST_TIMEOUT` | No | `30` | HTTP timeout (seconds) for booru and e621 requests |
 | `AI_TIMEOUT` | No | `120` | HTTP timeout (seconds) for AI inference requests |
 
@@ -99,8 +99,9 @@ docker exec boorutagger-worker refresh --unsourced    # Only posts with no sourc
 docker exec boorutagger-worker refresh --e621         # Only posts with an e621 source
 docker exec boorutagger-worker refresh --query "tag-count:0"
 
-# Add --dry-run to preview, or -v / --verbose for detailed logs & matched AI tags
+# Add --dry-run to preview, -v for per-step logs, or -vv to also print matched AI tags
 docker exec boorutagger-worker refresh 266 --dry-run -v
+docker exec boorutagger-worker refresh 266 --dry-run -vv
 docker exec boorutagger-worker refresh --ai --dry-run
 ```
 
