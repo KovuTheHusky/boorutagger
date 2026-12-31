@@ -138,6 +138,33 @@ def find_posts_to_sync(queries=None):
     return all_posts
 
 
+def fetch_post_by_id(post_id):
+    headers = get_auth_headers()
+    try:
+        res = requests.get(
+            f"{SZURU_URL}/api/post/{post_id}",
+            headers=headers,
+            timeout=REQUEST_TIMEOUT,
+        )
+    except requests.RequestException as exc:
+        print(
+            f"Error fetching post {post_id}: {exc}",
+            file=sys.stderr,
+            flush=True,
+        )
+        return None
+
+    if res.status_code != 200:
+        print(
+            f"Error fetching post {post_id}: HTTP {res.status_code}",
+            file=sys.stderr,
+            flush=True,
+        )
+        return None
+
+    return res.json()
+
+
 def get_e621_data(post_id):
     print(f"Fetching e621 post {post_id}...", flush=True)
     headers = {"User-Agent": USER_AGENT}
@@ -330,16 +357,7 @@ def update_szuru_post(szuru_post, categorized_tags, additional_sources, update_c
         )
 
 
-def sync_once(queries=None, dry_run=False, label="Sync"):
-    posts = find_posts_to_sync(queries=queries)
-    if not posts:
-        if queries is not None:
-            print(
-                f"--- {label}: No matching posts found ---",
-                flush=True,
-            )
-        return
-
+def process_posts(posts, dry_run=False, label="Sync"):
     print(
         f"--- {label} triggered: Found {len(posts)} post(s) to process ---",
         flush=True,
@@ -369,7 +387,8 @@ def sync_once(queries=None, dry_run=False, label="Sync"):
                         post, tags_dict, additional_sources, update_category=True
                     )
             # Respect e621 API rate limit (max 2 req/sec; 1s is safe)
-            time.sleep(1)
+            if idx < total:
+                time.sleep(1)
         else:
             # Route 2: Local AI Tagger
             tags_dict = get_ai_tags(post)
@@ -385,6 +404,19 @@ def sync_once(queries=None, dry_run=False, label="Sync"):
                     update_szuru_post(
                         post, tags_dict, [], update_category=False
                     )
+
+
+def sync_once(queries=None, dry_run=False, label="Sync"):
+    posts = find_posts_to_sync(queries=queries)
+    if not posts:
+        if queries is not None:
+            print(
+                f"--- {label}: No matching posts found ---",
+                flush=True,
+            )
+        return
+
+    process_posts(posts, dry_run=dry_run, label=label)
 
 
 def refresh_ai_tagged_posts(dry_run=False):
@@ -411,12 +443,34 @@ def refresh_ai_tagged_posts(dry_run=False):
     )
 
 
+def refresh_posts_by_id(post_ids, dry_run=False):
+    posts = []
+    missing_ids = []
+    seen = set()
+
+    for post_id in post_ids:
+        if post_id in seen:
+            continue
+        seen.add(post_id)
+        post = fetch_post_by_id(post_id)
+        if post is None:
+            missing_ids.append(post_id)
+        else:
+            posts.append(post)
+
+    if posts:
+        process_posts(posts, dry_run=dry_run, label="Post refresh")
+
+    if missing_ids:
+        sys.exit(1)
+
+
 def _handle_shutdown(signum, _frame):
     print(f"Received signal {signum}, shutting down...", flush=True)
     stop_event.set()
 
 
-def parse_args():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description="boorutagger worker for Oxibooru/Szurubooru"
     )
@@ -430,7 +484,57 @@ def parse_args():
         action="store_true",
         help="Preview tagging changes without updating posts on the booru.",
     )
-    return parser.parse_args()
+
+    subparsers = parser.add_subparsers(dest="command")
+    refresh_parser = subparsers.add_parser(
+        "refresh",
+        help="Re-tag specific post ID(s) or all AI-tagged posts right now.",
+    )
+    refresh_parser.add_argument(
+        "targets",
+        nargs="+",
+        metavar="TARGET",
+        help="'all' (all AI_TAG_NAME posts) or one or more post IDs (e.g. 266 267).",
+    )
+    refresh_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview tagging changes without updating posts on the booru.",
+    )
+
+    return parser.parse_args(argv)
+
+
+def _run_refresh_command(targets, dry_run=False):
+    lowered = [t.strip().lower() for t in targets]
+    if len(lowered) == 1 and lowered[0] == "all":
+        refresh_ai_tagged_posts(dry_run=dry_run)
+        return
+
+    if "all" in lowered:
+        print(
+            "Error: Use either 'refresh all' or specific post IDs, not both.",
+            file=sys.stderr,
+            flush=True,
+        )
+        sys.exit(2)
+
+    post_ids = []
+    for raw in targets:
+        try:
+            post_id = int(raw)
+            if post_id <= 0:
+                raise ValueError
+        except ValueError:
+            print(
+                f"Error: Invalid post ID '{raw}'. Pass 'all' or positive integer post IDs.",
+                file=sys.stderr,
+                flush=True,
+            )
+            sys.exit(2)
+        post_ids.append(post_id)
+
+    refresh_posts_by_id(post_ids, dry_run=dry_run)
 
 
 def main():
@@ -438,6 +542,10 @@ def main():
     validate_config()
     signal.signal(signal.SIGINT, _handle_shutdown)
     signal.signal(signal.SIGTERM, _handle_shutdown)
+
+    if args.command == "refresh":
+        _run_refresh_command(args.targets, dry_run=args.dry_run)
+        return
 
     if args.refresh_ai:
         refresh_ai_tagged_posts(dry_run=args.dry_run)

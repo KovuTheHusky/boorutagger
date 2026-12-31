@@ -74,19 +74,33 @@ All settings live in `.env` (see `.env.example`):
 | `REQUEST_TIMEOUT` | No | `30` | HTTP timeout (seconds) for booru and e621 requests |
 | `AI_TIMEOUT` | No | `120` | HTTP timeout (seconds) for AI inference requests |
 
-## Re-tagging Previously AI-Tagged Posts
+## On-Demand Re-tagging (`refresh`)
 
-When switching AI models (e.g. from `z3d` to `jtp-3`) or changing `AI_THRESHOLD`, you can strip previous AI tags and regenerate them across every post tagged with `AI_TAG_NAME` (`ai_tagged`):
+You can trigger an immediate refresh directly inside the running `worker` container — either for specific post IDs or for every post previously tagged with `AI_TAG_NAME` (`ai_tagged`):
+
+```bash
+# Refresh a single post (or multiple posts) right now
+docker exec boorutagger-worker refresh 266
+docker exec boorutagger-worker refresh 266 267 268
+
+# Refresh all previously ai_tagged posts right now (paginated)
+docker exec boorutagger-worker refresh all
+
+# Add --dry-run to preview without modifying posts on the booru
+docker exec boorutagger-worker refresh 266 --dry-run
+docker exec boorutagger-worker refresh all --dry-run
+```
+
+*(You can also use `docker compose exec worker refresh ...`, or `docker compose run --rm worker refresh ...` / `python main.py --refresh-ai` if the worker container isn't running.)*
+
+### Switching AI Models (e.g. `z3d` → `jtp-3`)
 
 ```bash
 # 1. Update MODEL_PRESET (and AI_THRESHOLD if desired) in .env, then recreate ai-tagger
 docker compose up -d --build ai-tagger
 
-# 2. (Optional) Preview which posts and tags would be updated without modifying the booru
-docker compose run --rm worker python main.py --refresh-ai --dry-run
-
-# 3. Run the one-shot refresh across all ai_tagged posts (paginated)
-docker compose run --rm worker python main.py --refresh-ai
+# 2. Strip old AI tags and regenerate them across all ai_tagged posts
+docker exec boorutagger-worker refresh all
 ```
 
 Each matching post's tags are replaced with the new model's predictions plus `ai_tagged` (or synced directly from e621 if an e621 source is now present).

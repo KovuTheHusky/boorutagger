@@ -10,7 +10,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY main.py .
 
-RUN adduser -D -u 1000 appuser
+RUN printf '#!/bin/sh\nexec python /app/main.py refresh "$@"\n' > /usr/local/bin/refresh \
+    && chmod +x /usr/local/bin/refresh \
+    && adduser -D -u 1000 appuser
 USER appuser
 
 CMD ["python", "main.py"]
