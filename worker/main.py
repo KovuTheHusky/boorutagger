@@ -168,6 +168,78 @@ def fetch_post_by_id(post_id):
     return res.json()
 
 
+E621_CATEGORY_NAME_MAP = {
+    "artist": "artist",
+    "copyright": "copyright",
+    "character": "character",
+    "species": "species",
+    "meta": "meta",
+    "lore": "lore",
+    "invalid": "invalid",
+    "general": "default",
+}
+
+E621_CATEGORY_ID_MAP = {
+    0: "default",  # general
+    1: "artist",
+    3: "copyright",
+    4: "character",
+    5: "species",
+    6: "invalid",
+    7: "meta",
+    8: "lore",
+}
+
+_e621_tag_category_cache = {}
+
+
+def _resolve_e621_tag_categories(tag_names, headers):
+    """Look up e621 tag categories in batches via /tags.json (cached in memory)."""
+    uncached = [t for t in tag_names if t not in _e621_tag_category_cache]
+    chunk_size = 100
+
+    for i in range(0, len(uncached), chunk_size):
+        chunk = uncached[i : i + chunk_size]
+        try:
+            res = requests.get(
+                "https://e621.net/tags.json",
+                params={"search[name]": ",".join(chunk), "limit": 320},
+                headers=headers,
+                timeout=REQUEST_TIMEOUT,
+            )
+            if res.status_code == 200:
+                payload = res.json()
+                entries = (
+                    payload
+                    if isinstance(payload, list)
+                    else payload.get("tags", [])
+                )
+                for entry in entries:
+                    name = entry.get("name")
+                    cat_id = entry.get("category")
+                    if name:
+                        _e621_tag_category_cache[name] = (
+                            E621_CATEGORY_ID_MAP.get(cat_id, "default")
+                        )
+            else:
+                print(
+                    f"Warning: e621 tag category lookup returned HTTP {res.status_code}",
+                    flush=True,
+                )
+        except requests.RequestException as exc:
+            print(
+                f"Warning: Failed to look up e621 tag categories: {exc}",
+                flush=True,
+            )
+
+        if i + chunk_size < len(uncached):
+            time.sleep(0.6)
+
+    return {
+        tag: _e621_tag_category_cache.get(tag, "default") for tag in tag_names
+    }
+
+
 def get_e621_data(post_id):
     print(f"Fetching e621 post {post_id}...", flush=True)
     headers = {"User-Agent": USER_AGENT}
@@ -189,25 +261,30 @@ def get_e621_data(post_id):
         print(f"Error fetching e621 data: {res.status_code}", flush=True)
         return {}, []
 
-    data = res.json()["post"]
+    body = res.json()
+    data = body["post"] if isinstance(body, dict) and "post" in body else body
+    if not isinstance(data, dict) or "tags" not in data:
+        print(
+            f"Error: Unexpected e621 response for post {post_id}: {list(body.keys()) if isinstance(body, dict) else type(body).__name__}",
+            flush=True,
+        )
+        return {}, []
+
     e621_tags = data["tags"]
     e621_sources = data.get("sources", [])
 
-    category_map = {
-        "artist": "artist",
-        "copyright": "copyright",
-        "character": "character",
-        "species": "species",
-        "meta": "meta",
-        "lore": "lore",
-        "invalid": "invalid",
-        "general": "default",
-    }
-
-    categorized_tags = {}
-    for e621_cat, szuru_cat in category_map.items():
-        for tag in e621_tags.get(e621_cat, []):
-            categorized_tags[tag] = szuru_cat
+    if isinstance(e621_tags, dict):
+        categorized_tags = {}
+        for e621_cat, szuru_cat in E621_CATEGORY_NAME_MAP.items():
+            for tag in e621_tags.get(e621_cat, []):
+                categorized_tags[tag] = szuru_cat
+    elif isinstance(e621_tags, list):
+        tag_list = [
+            t["name"] if isinstance(t, dict) else str(t) for t in e621_tags
+        ]
+        categorized_tags = _resolve_e621_tag_categories(tag_list, headers)
+    else:
+        categorized_tags = {}
 
     return categorized_tags, e621_sources
 
