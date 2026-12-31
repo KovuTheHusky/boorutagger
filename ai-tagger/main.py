@@ -24,7 +24,7 @@ MODEL_PRESETS: dict[str, dict[str, Any]] = {
         "tags_file": "tags-selected.csv",
         "pos_embed_file": "",
         "image_size": 448,
-        "default_threshold": 0.40,
+        "default_threshold": 0.50,
     },
     "jtp-pilot2": {
         "repo": "silveroxides/JTP_PILOT2-onnx",
@@ -42,7 +42,7 @@ MODEL_PRESETS: dict[str, dict[str, Any]] = {
         "tags_file": "tags.json",
         "pos_embed_file": "pos_embed.npy",
         "image_size": 1024,  # max NaFlex patch count (max_seqlen)
-        "default_threshold": 0.40,
+        "default_threshold": 0.50,
     },
 }
 
@@ -67,14 +67,17 @@ POS_EMBED_FILE = (
 )
 _raw_image_size = os.getenv("IMAGE_SIZE", "").strip()
 IMAGE_SIZE = int(_raw_image_size) if _raw_image_size else _preset["image_size"]
-_raw_threshold = os.getenv("DEFAULT_THRESHOLD", "").strip()
-DEFAULT_THRESHOLD = (
-    float(_raw_threshold) if _raw_threshold else _preset["default_threshold"]
+_raw_threshold = os.getenv("DEFAULT_THRESHOLD", "auto").strip().lower()
+DEFAULT_THRESHOLD: str | float = (
+    "auto" if _raw_threshold in ("", "auto") else float(_raw_threshold)
 )
 # ---------------------
 
 model_session: rt.InferenceSession | None = None
 tag_names: list[str] = []
+tag_index: dict[str, int] = {}
+tag_thresholds: np.ndarray | None = None
+tag_implies: dict[str, list[str]] = {}
 pos_embed_table: np.ndarray | None = None
 hydra_patch_size = 16
 hydra_max_seqlen = 1024
@@ -82,7 +85,7 @@ hydra_background = 255
 
 
 def load_tags(tags_path: str) -> tuple[list[str], dict[str, Any]]:
-    """Load tag names from CSV (headered or headerless) or JSON."""
+    """Load tag names and optional per-tag thresholds/implications from CSV or JSON."""
     metadata: dict[str, Any] = {}
 
     if tags_path.lower().endswith(".json"):
@@ -95,10 +98,25 @@ def load_tags(tags_path: str) -> tuple[list[str], dict[str, Any]]:
                 "max_seqlen": int(data.get("max_seqlen", 1024)),
                 "background": int(data.get("background", 255)),
             }
+            entries = data["tags"]
             names = [
                 entry["name"] if isinstance(entry, dict) else str(entry)
-                for entry in data["tags"]
+                for entry in entries
             ]
+            if entries and all(
+                isinstance(e, dict) and e.get("threshold") is not None
+                for e in entries
+            ):
+                metadata["thresholds"] = np.array(
+                    [float(e["threshold"]) for e in entries], dtype=np.float32
+                )
+            implies = {
+                e["name"]: list(e["implies"])
+                for e in entries
+                if isinstance(e, dict) and e.get("implies")
+            }
+            if implies:
+                metadata["implies"] = implies
             return names, metadata
 
         if isinstance(data, dict):
@@ -137,8 +155,8 @@ def load_tags(tags_path: str) -> tuple[list[str], dict[str, Any]]:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    global model_session, tag_names, pos_embed_table
-    global hydra_patch_size, hydra_max_seqlen, hydra_background
+    global model_session, tag_names, tag_index, tag_thresholds, tag_implies
+    global pos_embed_table, hydra_patch_size, hydra_max_seqlen, hydra_background
 
     print(
         f"Downloading/Loading model preset '{MODEL_PRESET}' ({MODEL_REPO})... "
@@ -152,6 +170,9 @@ async def lifespan(_app: FastAPI):
 
     tags_path = hf_hub_download(MODEL_REPO, TAGS_FILE)
     tag_names, tags_meta = load_tags(tags_path)
+    tag_index = {name: i for i, name in enumerate(tag_names)}
+    tag_thresholds = tags_meta.get("thresholds")
+    tag_implies = tags_meta.get("implies", {})
 
     if MODEL_PRESET == "jtp-3":
         hydra_patch_size = tags_meta.get("patch_size", 16)
@@ -165,7 +186,7 @@ async def lifespan(_app: FastAPI):
     )
     print(
         f"Model ready! (preset={MODEL_PRESET}, repo={MODEL_REPO}, "
-        f"tags={len(tag_names)})",
+        f"tags={len(tag_names)}, per_tag_thresholds={tag_thresholds is not None})",
         flush=True,
     )
     yield
@@ -367,7 +388,56 @@ def _to_probabilities(preds: np.ndarray) -> np.ndarray:
     return preds
 
 
-def run_inference(image_bytes: bytes, threshold: float) -> dict[str, float]:
+def _parse_threshold(raw: str | None) -> str | float:
+    if raw is None or not raw.strip():
+        return DEFAULT_THRESHOLD
+    cleaned = raw.strip().lower()
+    if cleaned == "auto":
+        return "auto"
+    try:
+        return float(cleaned)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid threshold '{raw}'. Use 'auto' or a float (e.g. 0.50).",
+        ) from exc
+
+
+def _select_tags(preds: np.ndarray, threshold: str | float) -> dict[str, float]:
+    if threshold == "auto":
+        if tag_thresholds is not None:
+            results = {
+                tag_names[i]: float(score)
+                for i, score in enumerate(preds)
+                if score >= tag_thresholds[i]
+            }
+            if tag_implies:
+                queue = list(results.keys())
+                while queue:
+                    current = queue.pop()
+                    for implied in tag_implies.get(current, ()):
+                        if implied not in results:
+                            idx = tag_index.get(implied)
+                            if idx is not None:
+                                results[implied] = float(preds[idx])
+                                queue.append(implied)
+            return dict(
+                sorted(results.items(), key=lambda item: item[1], reverse=True)
+            )
+
+        cutoff = float(_preset["default_threshold"])
+    else:
+        cutoff = float(threshold)
+
+    results = {
+        tag_names[i]: float(score)
+        for i, score in enumerate(preds)
+        if score >= cutoff
+    }
+    return dict(sorted(results.items(), key=lambda item: item[1], reverse=True))
+
+
+def run_inference(image_bytes: bytes, threshold: str | float) -> dict[str, float]:
     image = Image.open(io.BytesIO(image_bytes))
 
     if MODEL_PRESET == "jtp-pilot2":
@@ -379,13 +449,7 @@ def run_inference(image_bytes: bytes, threshold: float) -> dict[str, float]:
 
     preds = model_session.run(None, feeds)[0][0]
     preds = _to_probabilities(preds)
-
-    results = {
-        tag_names[i]: float(score)
-        for i, score in enumerate(preds)
-        if score >= threshold
-    }
-    return dict(sorted(results.items(), key=lambda item: item[1], reverse=True))
+    return _select_tags(preds, threshold)
 
 
 @app.get("/health")
@@ -397,21 +461,24 @@ async def health():
         "preset": MODEL_PRESET,
         "model": MODEL_REPO,
         "tags_loaded": len(tag_names),
+        "default_threshold": DEFAULT_THRESHOLD,
+        "per_tag_thresholds": tag_thresholds is not None,
     }
 
 
 @app.post("/tag")
 async def tag_image(
     file: UploadFile = File(...),
-    threshold: float = Form(DEFAULT_THRESHOLD),
+    threshold: str | None = Form(None),
 ):
     if model_session is None:
         raise HTTPException(status_code=503, detail="Model is still loading.")
 
+    parsed_threshold = _parse_threshold(threshold)
     image_bytes = await file.read()
     try:
         sorted_results = await run_in_threadpool(
-            run_inference, image_bytes, threshold
+            run_inference, image_bytes, parsed_threshold
         )
     except UnidentifiedImageError as exc:
         raise HTTPException(

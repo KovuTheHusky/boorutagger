@@ -28,7 +28,10 @@ SZURU_TOKEN = os.getenv("SZURU_TOKEN", "").strip()
 SZURU_COOKIE = os.getenv("SZURU_COOKIE", "age_verified=true").strip()
 
 LOCAL_AI_URL = os.getenv("LOCAL_AI_URL", "").strip()
-AI_THRESHOLD = float(os.getenv("AI_THRESHOLD", "0.50"))
+_raw_ai_threshold = os.getenv("AI_THRESHOLD", "auto").strip().lower()
+AI_THRESHOLD = (
+    "auto" if _raw_ai_threshold in ("", "auto") else float(_raw_ai_threshold)
+)
 AI_TAG_NAME = os.getenv("AI_TAG_NAME", "ai_tagged").strip()
 
 DEFAULT_SEARCH_QUERIES = "tag-count:0;ai_tagged source:*e621.net*"
@@ -239,8 +242,11 @@ def get_ai_tags(post):
         )
         return {}
 
+    threshold_label = (
+        "auto" if AI_THRESHOLD == "auto" else f"{AI_THRESHOLD:.0%}"
+    )
     print(
-        f"Analyzing image with local AI (threshold={AI_THRESHOLD:.0%})...",
+        f"Analyzing image with local AI (threshold={threshold_label})...",
         flush=True,
     )
     files = {"file": ("image.jpg", img_res.content)}
@@ -248,7 +254,7 @@ def get_ai_tags(post):
         ai_res = requests.post(
             LOCAL_AI_URL,
             files=files,
-            data={"threshold": AI_THRESHOLD},
+            data={"threshold": str(AI_THRESHOLD)},
             timeout=AI_TIMEOUT,
         )
     except requests.RequestException as exc:

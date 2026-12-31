@@ -13,7 +13,7 @@ services:
       - TAGS_FILE=${TAGS_FILE:-}
       - POS_EMBED_FILE=${POS_EMBED_FILE:-}
       - IMAGE_SIZE=${IMAGE_SIZE:-}
-      - DEFAULT_THRESHOLD=${AI_THRESHOLD:-}
+      - DEFAULT_THRESHOLD=${AI_THRESHOLD:-auto}
       - HF_TOKEN=${HF_TOKEN:-}
     volumes:
       - model-cache:/home/appuser/.cache/huggingface

@@ -57,7 +57,7 @@ All settings live in `.env` (see `.env.example`):
 | `E621_API_KEY` | No | — | Your e621 API key |
 | `E621_USER_AGENT` | No | `boorutagger/1.0 (by <E621_USER> on e621)` | Custom `User-Agent` header required by e621 |
 | `LOCAL_AI_URL` | No | `http://ai-tagger:5000/tag` | AI tagger endpoint. Leave empty to disable AI tagging |
-| `AI_THRESHOLD` | No | `0.50` | Minimum confidence threshold sent to the AI tagger |
+| `AI_THRESHOLD` | No | `auto` | Confidence threshold: `auto` (`z3d`=`0.50`, `jtp-pilot2`=`0.25`, `jtp-3`=per-tag calibrated F1 thresholds + tag implications) or a fixed float (e.g. `0.50`) |
 | `AI_TAG_NAME` | No | `ai_tagged` | Tracker tag added in the `meta` category to AI-tagged posts |
 | `AI_TAGGER_PORT` | No | `5000` | Host port mapped to the `ai-tagger` container |
 | `MODEL_PRESET` | No | `z3d` | Built-in model preset: `z3d` (~390 MB, fastest on CPU), `jtp-pilot2` (~1.8 GB), or `jtp-3` (~2.1 GB, Hydra 3.5) |
@@ -137,14 +137,16 @@ Returns `200 OK` once the ONNX model is loaded (`503 Service Unavailable` while 
   "status": "ok",
   "preset": "z3d",
   "model": "toynya/Z3D-E621-Convnext",
-  "tags_loaded": 9515
+  "tags_loaded": 9525,
+  "default_threshold": "auto",
+  "per_tag_thresholds": false
 }
 ```
 
 ### `POST /tag`
 Accepts `multipart/form-data` with:
 - `file`: image file bytes
-- `threshold` *(optional, float)*: minimum confidence score (default `0.40`)
+- `threshold` *(optional, `"auto"` or float)*: confidence threshold (default `"auto"`, which uses per-tag calibrated thresholds + implications for `jtp-3`, `0.25` for `jtp-pilot2`, and `0.50` for `z3d`)
 
 Returns `200 OK` with tags sorted by confidence descending:
 ```json
