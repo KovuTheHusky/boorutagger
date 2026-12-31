@@ -806,12 +806,12 @@ def parse_args(argv=None):
     mode_group.add_argument(
         "--refresh-sourced",
         action="store_true",
-        help="Re-tag all posts that have a source (query 'source:*') and exit.",
+        help='Re-tag all posts that have a source (query \'-source:""\') and exit.',
     )
     mode_group.add_argument(
         "--refresh-unsourced",
         action="store_true",
-        help="Re-tag all posts with no source (query '-source:*') and exit.",
+        help='Re-tag all posts with no source (query \'source:""\') and exit.',
     )
     mode_group.add_argument(
         "--refresh-e621",
@@ -863,13 +863,13 @@ def parse_args(argv=None):
         "--sourced",
         dest="scope_sourced",
         action="store_true",
-        help="Re-tag only posts that have a source (query 'source:*').",
+        help='Re-tag only posts that have a source (query \'-source:""\').',
     )
     scope_group.add_argument(
         "--unsourced",
         dest="scope_unsourced",
         action="store_true",
-        help="Re-tag only posts with no source (query '-source:*').",
+        help='Re-tag only posts with no source (query \'source:""\').',
     )
     scope_group.add_argument(
         "--e621",
@@ -981,11 +981,11 @@ def _run_refresh_subcommand(args):
         refresh_ai_tagged_posts(dry_run=args.dry_run)
     elif args.scope_sourced:
         refresh_query_posts(
-            "source:*", dry_run=args.dry_run, label="Sourced posts refresh"
+            '-source:""', dry_run=args.dry_run, label="Sourced posts refresh"
         )
     elif args.scope_unsourced:
         refresh_query_posts(
-            "-source:*", dry_run=args.dry_run, label="Unsourced posts refresh"
+            'source:""', dry_run=args.dry_run, label="Unsourced posts refresh"
         )
     elif args.scope_e621:
         refresh_query_posts(
@@ -1026,13 +1026,13 @@ def main():
 
     if args.refresh_sourced:
         refresh_query_posts(
-            "source:*", dry_run=args.dry_run, label="Sourced posts refresh"
+            '-source:""', dry_run=args.dry_run, label="Sourced posts refresh"
         )
         return
 
     if args.refresh_unsourced:
         refresh_query_posts(
-            "-source:*", dry_run=args.dry_run, label="Unsourced posts refresh"
+            'source:""', dry_run=args.dry_run, label="Unsourced posts refresh"
         )
         return
 

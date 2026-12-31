@@ -94,8 +94,8 @@ docker exec boorutagger-worker refresh 10-1
 # Refresh by scope (paginated)
 docker exec boorutagger-worker refresh --all          # EVERY post on the booru
 docker exec boorutagger-worker refresh --ai           # Only ai_tagged posts
-docker exec boorutagger-worker refresh --sourced      # Only posts with a source (source:*)
-docker exec boorutagger-worker refresh --unsourced    # Only posts with no source (-source:*)
+docker exec boorutagger-worker refresh --sourced      # Only posts with a source (-source:"")
+docker exec boorutagger-worker refresh --unsourced    # Only posts with no source (source:"")
 docker exec boorutagger-worker refresh --e621         # Only posts with an e621 source
 docker exec boorutagger-worker refresh --query "tag-count:0"
 
